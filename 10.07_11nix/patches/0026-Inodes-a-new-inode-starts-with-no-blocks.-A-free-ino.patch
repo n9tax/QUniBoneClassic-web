@@ -1,0 +1,85 @@
+From de61f9ae4b24e67c15be142f4849c74ae95ce464 Mon Sep 17 00:00:00 2001
+From: Joe <joen9tax@gmail.com>
+Date: Mon, 16 Nov 2026 20:32:21 -0600
+Subject: [PATCH] Inodes: a new inode starts with no blocks. A free inode on
+ disk could still hold block numbers (a closed socket keeps its socket number
+ in i_addr[0]; an inode fsck zapped kept its blocks), and pipes reuse free
+ inodes: the pipe wrote into those blocks and freed them a second time when it
+ closed, so the free list held blocks that files used (/etc/passwd), and the
+ next boot could panic with validblk. i_open() now clears i_addr[] and i_size
+ of a new inode (newfile() no longer needs to); fsck clears the block list of
+ an inode it zaps
+
+---
+ Applications/util/fsck-fuzix.c |  3 +++
+ Kernel/filesys.c               | 12 +++++++-----
+ 2 files changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/Applications/util/fsck-fuzix.c b/Applications/util/fsck-fuzix.c
+index 1877ce9ce..1b47ea30e 100644
+--- a/Applications/util/fsck-fuzix.c
++++ b/Applications/util/fsck-fuzix.c
+@@ -330,6 +330,7 @@ static void pass1(void)
+                     n, ino.i_mode);
+             if (yes()) {
+                 ino.i_mode = 0;
++                memset(ino.i_addr, 0, sizeof(ino.i_addr));
+                 ino.i_nlink = 0;
+                 iwrite(n, &ino);
+                 continue;
+@@ -724,6 +725,7 @@ static void pass5(void)
+                 if (yes()) {
+                     ino.i_nlink = 0;
+                     ino.i_mode = 0;
++                memset(ino.i_addr, 0, sizeof(ino.i_addr));
+                     iwrite(n, &ino);
+                     superblock.s_tinode++;
+                     dwrite((blkno_t) 1, (char *) &superblock);
+@@ -738,6 +740,7 @@ static void pass5(void)
+                     if (ino.i_nlink == 0) {
+                         ino.i_nlink = 0;
+                         ino.i_mode = 0;
++                memset(ino.i_addr, 0, sizeof(ino.i_addr));
+                         iwrite(n, &ino);
+                         superblock.s_tinode++;
+                         dwrite((blkno_t) 1, (char *) &superblock);
+diff --git a/Kernel/filesys.c b/Kernel/filesys.c
+index 5af0809b5..991ef87fd 100644
+--- a/Kernel/filesys.c
++++ b/Kernel/filesys.c
+@@ -317,6 +317,12 @@ found:
+     if(isnew) {
+         if(nindex->c_node.i_nlink || nindex->c_node.i_mode & F_MASK)
+             goto badino;
++        /* A free inode on disk may still hold block numbers: a closed
++           socket keeps its socket number in i_addr[0], and an inode
++           fsck zapped keeps its old blocks.  A pipe made from it would
++           write to those blocks and free them again when it closes. */
++        memset(nindex->c_node.i_addr, 0, sizeof(nindex->c_node.i_addr));
++        nindex->c_node.i_size = 0;
+     } else {
+         if(!(nindex->c_node.i_nlink && nindex->c_node.i_mode & F_MASK))
+             goto badino;
+@@ -482,7 +488,6 @@ bool namecomp(uint8_t *n1, uint8_t *n2) // return true if n1 == n2
+ inoptr newfile(register inoptr pino, uint8_t *name)
+ {
+     register inoptr nindex;
+-    register uint_fast8_t j;
+ 
+     /* No parent? */
+     if (!pino) {
+@@ -516,10 +521,7 @@ inoptr newfile(register inoptr pino, uint8_t *name)
+ 
+     nindex->c_node.i_mode = F_REG;   /* For the time being */
+     nindex->c_node.i_nlink = 1;
+-    nindex->c_node.i_size = 0;
+-    for (j = 0; j < 20; j++) {
+-        nindex->c_node.i_addr[j] = 0;
+-    }
++    /* i_size and i_addr[] were cleared by i_open() for a new inode */
+     wr_inode(nindex);
+     if (!ch_link(pino, (uint8_t *)"", name, nindex)) {
+         i_deref(nindex);
+-- 
+2.56.1
+

@@ -28,8 +28,10 @@ network: inet 192.168.1.80  netmask 255.255.255.0 ...
 45 bytes from google.com (142.251.215.142) req=0
 ```
 
-All the commands on four pages: [`11nix-reference.pdf`](11nix-reference.pdf)
-(built by [`doc/make_reference.py`](doc/make_reference.py)).
+The user's manual: [`11nix-manual.pdf`](11nix-manual.pdf) (built by
+[`doc/make_manual.py`](doc/make_manual.py)). All the commands on four pages:
+[`11nix-reference.pdf`](11nix-reference.pdf) (built by
+[`doc/make_reference.py`](doc/make_reference.py)).
 
 What it has:
 
