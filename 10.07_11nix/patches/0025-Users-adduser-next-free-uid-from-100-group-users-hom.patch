@@ -1,0 +1,234 @@
+From 6530234369317bbf1e7d29aee030d613f97a067c Mon Sep 17 00:00:00 2001
+From: build <build@localhost>
+Date: Mon, 16 Nov 2026 18:18:43 -0600
+Subject: [PATCH] Users: adduser (next free uid from 100, group users,
+ /home/NAME, then passwd); /dev/tty on the disk (passwd and su read the
+ password from it); su and passwd setuid root; getpass falls back to
+ stdin/stderr without a terminal (telnet runs the shell over pipes); setgid
+ sets the real group too when the effective uid is root (it tested the
+ effective gid); passwd gives /etc/passwd back to root:root
+
+---
+ Applications/util/adduser.c                   | 96 +++++++++++++++++++
+ Applications/util/passwd.c                    |  2 +
+ .../platform-pdp11dec/build_fuzix_disk.sh     |  5 +-
+ Kernel/syscall_proc.c                         |  4 +-
+ Library/libs/getpass.c                        | 29 +++---
+ 5 files changed, 123 insertions(+), 13 deletions(-)
+ create mode 100644 Applications/util/adduser.c
+
+diff --git a/Applications/util/adduser.c b/Applications/util/adduser.c
+new file mode 100644
+index 000000000..e98bf04e9
+--- /dev/null
++++ b/Applications/util/adduser.c
+@@ -0,0 +1,96 @@
++/*
++ *	adduser NAME ["Full name"]
++ *
++ *	Add a login: a line in /etc/passwd with the next free user id
++ *	(100 and up), group "users" (100, added to /etc/group if missing),
++ *	home directory /home/NAME owned by the new user, shell /bin/sh.
++ *	Then runs passwd NAME to set the password.
++ *
++ *	11nix, (c) 2026 N9TAX RetroLAB
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <pwd.h>
++#include <grp.h>
++#include <sys/stat.h>
++
++#define FIRST_UID	100
++#define USERS_GID	100
++
++static void die(const char *a, const char *b)
++{
++	fprintf(stderr, "adduser: %s%s\n", a, b);
++	exit(1);
++}
++
++static int valid_name(const char *s)
++{
++	const char *p;
++	if (!*s || strlen(s) > 8 || !(*s >= 'a' && *s <= 'z'))
++		return 0;
++	for (p = s; *p; p++)
++		if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
++		      *p == '_' || *p == '-'))
++			return 0;
++	return 1;
++}
++
++int main(int argc, char *argv[])
++{
++	struct passwd *pw;
++	FILE *f;
++	char home[32];
++	const char *gecos;
++	int uid = FIRST_UID;
++
++	if (argc < 2 || argc > 3) {
++		fputs("usage: adduser name [\"full name\"]\n", stderr);
++		return 1;
++	}
++	if (getuid() != 0)
++		die("only root can add users", "");
++	if (!valid_name(argv[1]))
++		die("bad name (a-z first, then a-z 0-9 _ -, at most 8): ",
++		    argv[1]);
++	gecos = argc == 3 ? argv[2] : argv[1];
++	if (strchr(gecos, ':'))
++		die("the full name may not contain ':'", "");
++	if (getpwnam(argv[1]))
++		die("user exists: ", argv[1]);
++
++	/* next free user id */
++	setpwent();
++	while ((pw = getpwent()) != NULL)
++		if (pw->pw_uid >= uid)
++			uid = pw->pw_uid + 1;
++	endpwent();
++
++	/* group "users" */
++	if (getgrgid(USERS_GID) == NULL) {
++		if ((f = fopen("/etc/group", "a")) == NULL)
++			die("cannot write /etc/group", "");
++		fprintf(f, "users::%d:\n", USERS_GID);
++		fclose(f);
++	}
++
++	/* home directory */
++	mkdir("/home", 0755);
++	snprintf(home, sizeof(home), "/home/%s", argv[1]);
++	if (mkdir(home, 0755) < 0 && access(home, 0) < 0)
++		die("cannot make ", home);
++	chown(home, uid, USERS_GID);
++
++	if ((f = fopen("/etc/passwd", "a")) == NULL)
++		die("cannot write /etc/passwd", "");
++	fprintf(f, "%s::%d:%d:%s:%s:/bin/sh\n", argv[1], uid, USERS_GID,
++		gecos, home);
++	fclose(f);
++	printf("Added %s: uid %d, group users, home %s\n", argv[1], uid, home);
++
++	/* set the password now */
++	execl("/bin/passwd", "passwd", argv[1], (char *)0);
++	fputs("adduser: run passwd to set the password\n", stderr);
++	return 0;
++}
+diff --git a/Applications/util/passwd.c b/Applications/util/passwd.c
+index 8b6b5bde3..78734019b 100644
+--- a/Applications/util/passwd.c
++++ b/Applications/util/passwd.c
+@@ -125,6 +125,8 @@ int main(int argc, char *argv[])
+ 		perror("Error installing new password file");
+ 		return 1;
+ 	    }
++	    /* created with the caller's group: give it back to root */
++	    chown(pwf, 0, 0);
+ 	    
+ 	    /* celebrate our success */ 
+ 	    printf("Password changed.\n");
+diff --git a/Kernel/platform/platform-pdp11dec/build_fuzix_disk.sh b/Kernel/platform/platform-pdp11dec/build_fuzix_disk.sh
+index bf466c93f..b90bffe35 100755
+--- a/Kernel/platform/platform-pdp11dec/build_fuzix_disk.sh
++++ b/Kernel/platform/platform-pdp11dec/build_fuzix_disk.sh
+@@ -127,7 +127,7 @@ for prog in ssh cat echo pwd mkdir rmdir chmod hi \
+             cp grep sed sort ps free date touch cmp cut ed env stty sum \
+             tar which xargs seq cal factor killall mknod reboot setdate su \
+             passwd who write sync logname groups fgrep uud uue banner \
+-            mkfifo; do
++            mkfifo adduser; do
+     build_util $prog "$UTILDIR/$prog.c"
+     make_fuz $prog
+     EXTRA_BINS="$EXTRA_BINS $prog"
+@@ -352,6 +352,7 @@ mkdir dev
+ chmod 755 dev
+ cd /dev
+ mknod tty0 020666 512
++mknod tty 020666 512
+ mknod tty1 020666 513
+ mknod tty2 020666 514
+ mknod console 020666 513
+@@ -472,6 +473,8 @@ $(for b in $EXTRA_BINS; do echo "bget $BUILDDIR/$b.fuz $b"; echo "chmod 755 $b";
+ ln cp mv
+ ln cp ln
+ ln reboot halt
++chmod 4755 su
++chmod 4755 passwd
+ cd /etc
+ bget $BUILDDIR/passwd passwd
+ chmod 644 passwd
+diff --git a/Kernel/syscall_proc.c b/Kernel/syscall_proc.c
+index 20a37b980..fc02c896a 100644
+--- a/Kernel/syscall_proc.c
++++ b/Kernel/syscall_proc.c
+@@ -123,7 +123,9 @@ arg_t _setgid(void)
+ 	   ore real group, or be a member of that group */
+ 	if (super() || udata.u_gid == gid || udata.u_egid == gid 
+ 		|| in_group(gid)) {
+-		if (udata.u_egid == 0)
++		/* Superuser sets both, as _setuid does (the effective
++		   group of a setuid-root program need not be 0) */
++		if (udata.u_euid == 0)
+ 			udata.u_gid = gid;
+ 		udata.u_egid = gid;
+ 		return 0;
+diff --git a/Library/libs/getpass.c b/Library/libs/getpass.c
+index 1e3eb7ee9..176af61bb 100644
+--- a/Library/libs/getpass.c
++++ b/Library/libs/getpass.c
+@@ -36,29 +36,36 @@ char *getpass(char *prompt)
+ 	struct termios t;
+ 	tcflag_t ol;
+ 	int tv;
++	int in, out;
+ 
++	/* The terminal, or with none (a telnet session runs the shell
++	   over pipes) the program's own input and error output */
+ 	int fd = open("/dev/tty", O_RDWR);
+-
+-	if (fd == -1)
+-		return NULL;
++	if (fd == -1) {
++		in = 0;
++		out = 2;
++	} else
++		in = out = fd;
+ 
+ 	/* display the prompt */
+-	write(fd, prompt, strlen(prompt));
++	write(out, prompt, strlen(prompt));
+ 
+-	tv = tcgetattr(fd, &t);
++	tv = tcgetattr(in, &t);
+ 	ol = t.c_lflag;
+-	t.c_lflag &= ~ECHO|ECHOE|ECHOK;
++	t.c_lflag &= ~(ECHO|ECHOE|ECHOK);
+ 	if (tv == 0)
+-		tcsetattr(fd, TCSADRAIN, &t);
++		tcsetattr(in, TCSADRAIN, &t);
+ 	/* read the input */
+-	if (_gets(fd, result, sizeof(result) - 1) == NULL)
++	if (_gets(in, result, sizeof(result) - 1) == NULL)
+ 		result[0] = 0;
+ 	t.c_lflag = ol;
+ 	if (tv == 0)
+-		tcsetattr(0, TCSANOW, &t);
++		tcsetattr(in, TCSANOW, &t);
+ 	/* The newline isn't echoed as we have echo off, so we need to
+ 	   output it as the end of the task */
+-	write(fd, "\n", 1);
+-	close(fd);
++	if (tv == 0)
++		write(out, "\n", 1);
++	if (fd != -1)
++		close(fd);
+ 	return result;
+ }
+-- 
+2.56.1
+

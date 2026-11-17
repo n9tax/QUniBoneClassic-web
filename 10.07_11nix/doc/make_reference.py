@@ -228,8 +228,12 @@ story += [commands([
     ("mount", "Mounted disks. " + c("/dev/hd0") + " is the RL02."),
     ("fsck /dev/hd0", "Check and repair the disk (see Starting and stopping)."),
     ("stty", "Terminal settings (" + c("stty -a") + " shows them)."),
-    ("passwd", "Set root's password (none at first: anyone on the LAN can telnet in)."),
-    ("su, id, who, whoami", "Change user; who you are; who is logged in."),
+    ("passwd [user]", "Set a password; root's first (it has none: anyone on the LAN "
+     "can telnet in as root). Root can set anyone's."),
+    ("adduser name", "Add a login (" + c('adduser joe "Joe Smith"') + " adds a full name): next free uid from 100, group "
+     + c("users") + ", home " + c("/home/name") + ", then asks for its password. "
+     "Users log in over telnet; the console always starts a root shell."),
+    ("su [user], id, who", "Become root (or user); who you are; who is logged in."),
     ("which cmd", "Where a program is."),
 ])]
 
