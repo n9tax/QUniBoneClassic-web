@@ -172,6 +172,7 @@ function renderStatus() {
   $("#btn-kill").disabled = r.state === "stopped";
   $("#btn-restart").disabled = !r.target || stopping;
   $("#btn-showcmd").disabled = !r.cmdfile;
+  $("#btn-reload").disabled = !running || r.target === "diag";
   $("#crt-in").disabled = !running;
   $("#crt-in").placeholder = running ? "type a demo command, RETURN sends" : "nothing running";
 
@@ -277,6 +278,10 @@ $("#btn-restart").addEventListener("click", async () => {
     await POST("start", { target: t });
     toast("RESTART " + targetLabel(t));
   } catch (e) { fail(e); }
+});
+$("#btn-reload").addEventListener("click", () => {
+  sendLine("m ll");
+  toast("Boot loader reloaded: in ODT type 10000G (10010G for unit 1)");
 });
 $("#btn-showcmd").addEventListener("click", async () => {
   const r = S.status.runner;
@@ -541,7 +546,12 @@ function sendLine(line) {
   if (!isRunning()) { toast("Nothing running", true); return; }
   POST("console", { text: line + "\n" }).catch(fail);
 }
-$$("#keypad [data-cmd]").forEach((b) => b.addEventListener("click", () => { sendLine(b.dataset.cmd); $("#crt-in").focus(); }));
+$$("#keypad [data-cmd]").forEach((b) => b.addEventListener("click", () => {
+  sendLine(b.dataset.cmd);
+  if (b.dataset.cmd === "pwr")
+    toast("The ROM memory test wipes the boot loader: press M LL (or RELOAD BOOT LOADER) before 10000G");
+  $("#crt-in").focus();
+}));
 $("#crt-clear").addEventListener("click", () => { term.clear(); $("#crt-in").focus(); });
 $("#crt-help").addEventListener("click", () => sendLine("?"));
 $("#crt").addEventListener("click", (ev) => { if (!window.getSelection().toString()) $("#crt-in").focus(); });
