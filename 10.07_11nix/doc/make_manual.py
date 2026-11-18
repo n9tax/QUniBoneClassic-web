@@ -253,10 +253,14 @@ S += [P("The 11/23+ processor board has five LEDs along its top edge: four red o
         "boot ROM uses to show its progress, and a green one (D2, between the most significant red "
         "LED and the other three) that is on while the bus power is good (BDCOK). The ROM lights all four red "
         "LEDs at power-up, shows a code while it works, and turns them all off when it has booted "
-        "the system. 11nix never changes them. From DEC's KDF11-BA User's Guide (EK-KDFEB-UG-001), "
+        "the system. From DEC's KDF11-BA User's Guide (EK-KDFEB-UG-001), "
         "table 11-2, for the BA ROMs (23-339E2/23-340E2):")]
 S += [KeepTogether([table([
-    ("all off", "The ROM finished and started the system. Normal while 11nix runs."),
+    ("one sweeping", "11nix is running: its heartbeat. One of D3, D4, D5 is lit at a time, moving "
+     "back and forth about four times a second. If it stops on one LED, 11nix has stopped "
+     "(halt, panic or hang)."),
+    ("all off", "The ROM finished and started the system. 11nix turns them off at boot, and "
+     "they stay off for a moment until its clock starts."),
     ("all four on", "The ROM never ran or hung: <b>HALT switch up</b>, or the board is not in "
      "power-up mode 2. Also the state right after a reset."),
     ("D3 only", "Waiting for you to type at " + c("START?") + "."),
@@ -266,7 +270,10 @@ S += [KeepTogether([table([
     ("D3 + D5", "The boot device reported an error (for example the RL02 not ready)."),
     ("D3 + D4", "The boot block on the disk was not valid."),
 ], [1.3 * inch, None], header=("Red LEDs lit", "Meaning"), mono_first=False),
-    gap(4), P("D1 is the most significant bit, D5 the least (D3, D4, D5 are bits 2, 1, 0). A memory "
+    gap(4), P("The LEDs show the CPU board's display register at 17777524: bit 3 is D1, bits 2, 1, 0 "
+              "are D3, D4, D5, and a 0 bit lights its LED. A program in kernel mode can write it "
+              "(in ODT: " + c("17777524/") + " then a value; reading it gives the board's "
+              "switches instead). A memory "
               "board with a red parity LED lights it when it detected a parity error; the ROM's "
               "memory test and every power-up clear it.", small)])]
 
@@ -780,6 +787,8 @@ S += [table([
      "The HALT switch is up. Put it down and turn the machine off and on, or restart the ROM "
      "(section 4.2)."),
     ("All four red LEDs stay on", "The ROM never ran: HALT up, or not power-up mode 2."),
+    ("The LED sweep stops", "11nix has stopped: look at the console for a panic message or the "
+     "ODT prompt " + c("@") + " (section 4.4)."),
     ("sleep never returns; fsck never reboots", "No clock ticks: the line clock switch (labeled "
      "POWER on this front panel) is up, or the QBone KW11 is off on an 11/23."),
     ("WARNING: the disk is READ-ONLY", "Not stopped properly: " + c("fsck /dev/hd0")

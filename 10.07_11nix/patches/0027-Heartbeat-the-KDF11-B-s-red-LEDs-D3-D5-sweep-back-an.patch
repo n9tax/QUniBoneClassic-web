@@ -1,0 +1,175 @@
+From ee9a932abddbb16d8f1f760bde934c913fd48d81 Mon Sep 17 00:00:00 2001
+From: Joe <joen9tax@gmail.com>
+Date: Tue, 17 Nov 2026 18:12:40 -0600
+Subject: [PATCH] Heartbeat: the KDF11-B's red LEDs D3-D5 sweep back and forth
+
+On a KDF11-B, one of the three red LEDs to the right of the green power LED is lit at a time, moving back and forth every 4 clock ticks. init_hardware probes the configuration and display register at 177524 (a write drives the LEDs, a 0 bit lights one: bit 3 = D1, 2 = D3, 1 = D4, 0 = D5) and starts with all four dark; plt_interrupt writes the next pattern. If the sweep stops, the kernel has stopped. Room made by doing the two RL02 sectors of a block in one loop, and one bus-timeout handler for all the probes.
+---
+ Kernel/platform/platform-pdp11dec/dev_rl.c | 52 +++++++++-------------
+ Kernel/platform/platform-pdp11dec/devtty.c |  7 +++
+ Kernel/platform/platform-pdp11dec/pdp11.S  | 24 ++++++----
+ 3 files changed, 43 insertions(+), 40 deletions(-)
+
+diff --git a/Kernel/platform/platform-pdp11dec/dev_rl.c b/Kernel/platform/platform-pdp11dec/dev_rl.c
+index 908968c22..103d56f4b 100644
+--- a/Kernel/platform/platform-pdp11dec/dev_rl.c
++++ b/Kernel/platform/platform-pdp11dec/dev_rl.c
+@@ -138,6 +138,7 @@ static int rl_transfer(bool is_read, uint8_t minor, uint8_t rawflag)
+     uint16_t part_size;
+     uint16_t cmd;
+     irqflags_t irq = 0;
++    uint8_t half;
+ 
+     /* Select partition */
+     if (minor == 0) {
+@@ -206,46 +207,33 @@ static int rl_transfer(bool is_read, uint8_t minor, uint8_t rawflag)
+             hi = 0;
+         }
+ 
+-        /* First half: 128 words (256 bytes) */
+-        rl_wait();
+-        RLBA = lo;
+-        RLDA = sector_to_rlda(rl_sector);
+-        RLMP = (uint16_t)-128;  /* 128 words = 256 bytes */
+-        RLCS = cmd | ((hi & 3) << 4) | RLCS_GO;
+-
+-        rl_wait();
+-        if (RLCS & RLCS_ERR) {
+-            kprintf("rl%d: err blk %d rlcs=%x\n",
+-                    minor, udata.u_block, RLCS);
+-            cur_cyl = 0xFFFF;
+-            udata.u_error = EIO;
+-            break;
+-        }
+-
+-        /* Second half: next RL02 sector, next 256 bytes of buffer —
+-         * recompute the 18-bit address (the +256 may carry). */
+-        {
+-            uint16_t lo2 = lo + 256;
+-            uint16_t hi2 = hi + (lo2 < lo);
+-            RLBA = lo2;
+-            RLDA = sector_to_rlda(rl_sector + 1);
++        /* Two RL02 sectors of 128 words (256 bytes) each; the
++         * second goes to the next 256 bytes of the buffer, so the
++         * 18-bit address is advanced in between (the +256 may carry). */
++        for (half = 0; half < 2; half++) {
++            rl_wait();
++            RLBA = lo;
++            RLDA = sector_to_rlda(rl_sector + half);
+             RLMP = (uint16_t)-128;
+-            RLCS = cmd | ((hi2 & 3) << 4) | RLCS_GO;
+-        }
++            RLCS = cmd | ((hi & 3) << 4) | RLCS_GO;
+ 
+-        rl_wait();
+-        if (RLCS & RLCS_ERR) {
+-            kprintf("rl%d: err blk %d rlcs=%x\n",
+-                    minor, udata.u_block, RLCS);
+-            cur_cyl = 0xFFFF;
+-            udata.u_error = EIO;
+-            break;
++            rl_wait();
++            if (RLCS & RLCS_ERR) {
++                kprintf("rl%d: err blk %d rlcs=%x\n",
++                        minor, udata.u_block, RLCS);
++                cur_cyl = 0xFFFF;
++                udata.u_error = EIO;
++                goto out;
++            }
++            lo += 256;
++            hi += (lo < 256);
+         }
+ 
+         udata.u_block++;
+         udata.u_dptr += 512;
+         ct++;
+     }
++out:
+     if (rawflag == 2)
+         __hard_irqrestore(irq);
+     return ct << 9;
+diff --git a/Kernel/platform/platform-pdp11dec/devtty.c b/Kernel/platform/platform-pdp11dec/devtty.c
+index e272a6962..4669f8c38 100644
+--- a/Kernel/platform/platform-pdp11dec/devtty.c
++++ b/Kernel/platform/platform-pdp11dec/devtty.c
+@@ -33,6 +33,10 @@ static uint8_t sleeping;
+ extern uint16_t tty2_present;
+ /* Set by init_hardware: 1 if the KW11-L register at 177546 answered */
+ extern uint16_t kw11_present;
++/* Set by init_hardware: 1 if the KDF11-B display register at 177524 answered */
++extern uint16_t cdr_present;
++/* Heartbeat: one lit LED sweeping D3-D4-D5-D4 (a 0 bit lights an LED) */
++static const uint8_t ledpat[4] = { 013, 015, 016, 015 };
+ 
+ static int tty_absent(uint8_t minor)
+ {
+@@ -149,4 +153,7 @@ void plt_interrupt(void)
+ 		*(volatile uint16_t *)0177546 = 0x40;
+ 	timer_interrupt();
+ 	tty_interrupt();
++	/* 4 ticks a step: back and forth about four times a second */
++	if (cdr_present)
++		*(volatile uint16_t *)0177524 = ledpat[(ticks.h.low >> 2) & 3];
+ }
+diff --git a/Kernel/platform/platform-pdp11dec/pdp11.S b/Kernel/platform/platform-pdp11dec/pdp11.S
+index 36e38486d..da23b0afc 100644
+--- a/Kernel/platform/platform-pdp11dec/pdp11.S
++++ b/Kernel/platform/platform-pdp11dec/pdp11.S
+@@ -44,23 +44,29 @@ init_hardware:
+ 	   cannot be switched off.  Probe, and remember the answer. */
+ 	mov *$4,-(sp)
+ 	mov *$6,-(sp)
+-	mov $kw_nx,*$4
++	mov $probe_nx,*$4
+ 	mov $0340,*$6
+-	mov $1,_kw11_present
++	mov $_kw11_present,r1
++	mov $1,(r1)
+ 	mov $0x40,*$0177546	/* bit 6 = interrupt enable */
++	/* KDF11-B configuration and display register (CDR, 177524):
++	   writes drive the four red LEDs, a 0 bit lights its LED.
++	   Only the KDF11-B has one: probe, and start with all dark.
++	   plt_interrupt sweeps D3-D5 as a heartbeat. */
++	mov $_cdr_present,r1
++	mov $1,(r1)
++	mov $017,*$0177524
+ 	mov (sp)+,*$6
+ 	mov (sp)+,*$4
+ 	/* DL11: polling mode (RX interrupt disabled until vectors ready) */
+ 	clr 0177560
+ 	rts pc
+ 
+-kw_nx:
+-	clr _kw11_present
+-	rti
+-
+ 	.globl _kw11_present
++	.globl _cdr_present
+ 	.data
+ _kw11_present:	.word 0
++_cdr_present:	.word 0
+ 	.text
+ 
+ /*
+@@ -242,14 +248,16 @@ _program_vectors:
+ 	/* The second DL11 is optional: probe it with the bus error
+ 	   vector pointing at probe_nx, which clears _tty2_present. */
+ 	mov $probe_nx,*$4
+-	mov $1,_tty2_present
++	mov $_tty2_present,r1
++	mov $1,(r1)
+ 	mov $0x40,*$0176500	/* tty2 RCSR bit 6 = IE */
+ 	mov $trap_bus,*$4
+ 
+ 	rts pc
+ 
++/* Bus timeout during a probe: r1 points at the device's present flag */
+ probe_nx:
+-	clr _tty2_present
++	clr (r1)
+ 	rti
+ 
+ 	.globl _tty2_present
+-- 
+2.56.1
+
