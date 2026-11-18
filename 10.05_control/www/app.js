@@ -124,6 +124,7 @@ function showView(v) {
   if (v === "autostart") loadAutostart().catch(fail);
   if (v === "system") loadSystem().catch(fail);
   if (v === "operate") { loadDevices(); setTimeout(() => $("#crt-in").focus(), 0); }
+  if (v === "diag") renderDiag();
 }
 $$("#nav .paddle-nav").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
 
@@ -154,6 +155,7 @@ function renderStatus() {
   $("#foot-ver").textContent = st.version;
   $("#foot-host").textContent = st.hostname + "  " + (st.ips || []).map((ip) => ip + ":" + st.port).join("  ");
   $$(".qbus-only").forEach((b) => { b.hidden = st.platform !== "QBUS"; });
+  if (S.view === "diag") renderDiag();
 
   // operate panel
   const bs = $("#op-state");
@@ -511,7 +513,7 @@ async function consoleLoop() {
         conNext = Math.max(0, st.runner.console_end - 65536);
       }
       const r = await GET("console?since=" + conNext + "&wait=20");
-      if (r.data) term.write(r.data);
+      if (r.data) { term.write(r.data); diagFeed(r.data); }
       conNext = r.next;
     } catch (e) {
       await new Promise((res) => setTimeout(res, 2000));
@@ -1167,6 +1169,256 @@ $("#set-save").addEventListener("click", async () => {
 
 // ------------------------------------------------------------------ boot
 
+
+// ------------------------------------------------------------------ diagnostics
+// The "dg" menu of demo prints "@DG {json}" lines; the console stream is
+// parsed here (consoleLoop feeds diagFeed).
+
+const D = { buf: "", halt: null, aw: null, iopage: null, ranges: [], devs: [], errs: [],
+            bits: null, test: null, pct: 0, prog: null, result: null, speed: null, exlog: [] };
+
+function diagActive() { return S.status && S.status.runner.state === "running" && S.status.runner.target === "diag"; }
+
+function diagFeed(text) {
+  D.buf += text;
+  let i, changed = false;
+  while ((i = D.buf.indexOf("\n")) >= 0) {
+    const line = D.buf.slice(0, i).replace(/\r$/, "");
+    D.buf = D.buf.slice(i + 1);
+    const k = line.indexOf("@DG {");
+    if (k < 0) continue;
+    try { diagEvent(JSON.parse(line.slice(k + 4))); changed = true; } catch (e) { /* partial line */ }
+  }
+  if (D.buf.length > 8192) D.buf = D.buf.slice(-8192);
+  if (changed) renderDiag();
+}
+
+function diagEvent(ev) {
+  switch (ev.ev) {
+    case "ready": case "info":
+      D.halt = ev.halt; D.aw = ev.aw; D.iopage = ev.iopage; D.arb = ev.arb || D.arb; break;
+    case "arb": D.arb = ev.mode; break;
+    case "nogrant":
+      D.arb = "none";
+      toast("No bus grant from a CPU: testing without arbitration (no CPU in the backplane?)");
+      break;
+    case "halt": D.halt = ev.halt; break;
+    case "step": if (D.bt) D.bt.steps.push(ev); break;
+    case "start":
+      D.test = ev.test; D.pct = 0; D.prog = null;
+      if (["dhv", "dlv", "rlv"].includes(ev.test)) D.bt = { test: ev.test, csr: ev.csr, steps: [], result: null };
+      if (ev.test === "map") D.ranges = [];
+      if (ev.test === "iop") D.devs = [];
+      if (ev.test === "march") { D.errs = []; D.bits = null; D.result = null; D.march = ev; }
+      break;
+    case "progress": D.pct = ev.pct; D.prog = ev; break;
+    case "range": D.ranges.push(ev); break;
+    case "dev": D.devs.push(ev); break;
+    case "err": if (D.errs.length < 200) D.errs.push(ev); break;
+    case "timeout": if (D.errs.length < 200) D.errs.push(Object.assign({ to: true }, ev)); break;
+    case "bits": D.bits = ev.counts; break;
+    case "done":
+      if (ev.test === "march") D.result = ev;
+      if (D.bt && ev.test === D.bt.test) D.bt.result = ev;
+      D.test = null; D.pct = 100; break;
+    case "stopped": D.test = null; if (D.march) D.result = { result: "stopped" }; break;
+    case "fail": toast(ev.msg, true); D.test = null; break;
+    case "speed": D.speed = ev; break;
+    case "exam":
+      D.exlog.push(ev.timeout ? ev.addr.padStart(oct6len, "0") + ": bus timeout (nothing answers)" : ev.addr.padStart(oct6len, "0") + ": " + ev.val);
+      break;
+    case "deposit":
+      D.exlog.push(ev.addr.padStart(oct6len, "0") + " <- " + ev.val + (ev.timeout ? "  bus timeout (nothing answers)" : ""));
+      break;
+  }
+  if (D.exlog.length > 200) D.exlog.splice(0, D.exlog.length - 200);
+}
+
+function diagSend(cmd) {
+  if (!diagActive()) { toast("Start the diagnostics session first", true); return Promise.resolve(); }
+  return POST("console", { text: cmd + "\n" }).catch(fail);
+}
+
+const octOk = (t) => /^[0-7]+$/.test((t || "").trim());
+const oct6len = 6;   // octal addresses: at least 6 digits (22-bit ones have 8)
+
+function renderDiag() {
+  if (!$("#view-diag")) return;
+  const active = diagActive();
+  const r = S.status ? S.status.runner : null;
+  $("#dg-state").textContent = active ? "SESSION RUNNING" : (r && r.state !== "stopped" ? "EMULATION RUNNING: " + (r.label || "") : "NO SESSION");
+  $("#dg-start").disabled = active;
+  $("#dg-end").disabled = !active;
+  const busy = !!D.test;
+  ["#dg-halt1", "#dg-halt0", "#dg-speed", "#dg-map", "#dg-iop", "#dg-exam", "#dg-dep", "#dg-mrun"]
+    .forEach((id) => { $(id).disabled = !active || busy; });
+  $$("[data-bt]").forEach((b) => { b.disabled = !active || busy; });
+  renderBoardTest();
+  $("#dg-mstop").disabled = !active || !busy;
+
+  const facts = $("#dg-facts");
+  facts.replaceChildren();
+  const fact = (k, v) => facts.append(el("dt", { text: k }), el("dd", { text: v }));
+  if (active) {
+    fact("CPU", D.halt ? "HALT held by the QBone" : "stopped, waiting in ODT (HALT pulsed)");
+    if (D.arb) fact("Bus", D.arb === "client" ? "requested from the CPU for each test cycle (DMR / DMG)"
+      : "taken without arbitration (no CPU answers DMR)");
+    if (D.aw) fact("Address width", D.aw + " bit, I/O page at " + D.iopage);
+    if (D.speed) fact("DMA speed", D.speed.single_us + " µs per single word, " + D.speed.block_us + " µs per word in blocks");
+  }
+
+  // scan
+  const sp = $("#dg-scan-prog");
+  sp.hidden = !(D.test === "map" || D.test === "iop");
+  sp.firstChild.style.width = (D.test === "map" || D.test === "iop" ? D.pct : 0) + "%";
+  const rt = $("#dg-ranges");
+  rt.replaceChildren();
+  if (D.ranges.length) {
+    rt.append(el("tr", {}, el("th", { text: "Memory from" }), el("th", { text: "to" }), el("th", { text: "Size" })));
+    for (const g of D.ranges) {
+      rt.append(el("tr", { class: "pick", title: "Test this range", onclick: () => {
+        $("#dg-mstart").value = g.start; $("#dg-mend").value = g.end; } },
+        el("td", { text: g.start.padStart(oct6len, "0") }), el("td", { text: g.end.padStart(oct6len, "0") }), el("td", { text: g.kb + " KB" })));
+    }
+  }
+  $("#dg-ranges-hint").hidden = !D.ranges.length;
+  const dt = $("#dg-devs");
+  dt.replaceChildren();
+  if (D.devs.length) {
+    dt.append(el("tr", {}, el("th", { text: "I/O page" }), el("th", { text: "to" }), el("th", { text: "Probably" })));
+    for (const d of D.devs) dt.append(el("tr", {}, el("td", { text: d.start.padStart(oct6len, "0") }),
+      el("td", { text: d.end.padStart(oct6len, "0") }), el("td", { text: d.name })));
+  }
+  $("#dg-exlog").textContent = D.exlog.join("\n");
+
+  // march
+  const mp = $("#dg-mprog");
+  mp.firstChild.style.width = (D.test === "march" ? D.pct : (D.result ? 100 : 0)) + "%";
+  mp.classList.toggle("bad", !!(D.result && D.result.result !== "pass") || (D.prog && D.prog.errors > 0));
+  let line = "";
+  if (D.test === "march" && D.prog) {
+    line = D.pct + "%  ·  element M" + D.prog.elem + "  ·  background " + D.prog.bg + "  ·  " + D.prog.errors + " errors  ·  "
+      + fmtDur(D.prog.eta) + " left";
+  } else if (D.test === "march") line = "starting …";
+  $("#dg-mline").textContent = line;
+  $("#dg-mstate").textContent = D.test === "march" ? "RUNNING" : "";
+  const res = $("#dg-mresult");
+  res.hidden = !D.result;
+  if (D.result) {
+    const x = D.result;
+    const word = { pass: "PASS", fail: "FAIL", stopped: "STOPPED", aborted: "ABORTED" }[x.result] || x.result;
+    res.className = "dg-result " + (x.result === "pass" ? "ok" : "bad");
+    res.textContent = word + (x.errors !== undefined ? "  ·  " + x.errors + " errors, " + x.timeouts + " bus timeouts, " + fmtDur(x.secs) : "");
+  }
+  const bits = $("#dg-bits");
+  bits.replaceChildren();
+  for (let b = 15; b >= 0; b--) {
+    const n = D.bits ? D.bits[b] : 0;
+    bits.append(el("div", { class: "dg-bit" + (n ? " bad" : ""), title: "bit " + b + ": " + n + " errors" },
+      el("b", { text: n ? String(n) : "·" }), el("span", { text: String(b) })));
+  }
+  $("#dg-errcount").textContent = D.errs.length ? (D.errs.length >= 200 ? "first 200" : D.errs.length) : "";
+  const et = $("#dg-errs");
+  et.replaceChildren();
+  if (D.errs.length) {
+    et.append(el("tr", {}, el("th", { text: "Address" }), el("th", { text: "Expected" }), el("th", { text: "Read" }),
+      el("th", { text: "Bad bits" }), el("th", { text: "Where" })));
+    for (const e of D.errs) {
+      if (e.to) et.append(el("tr", { class: "to" }, el("td", { text: e.addr.padStart(oct6len, "0") }),
+        el("td", { colspan: 3, text: "bus timeout: nothing answered" }), el("td", { text: "M" + e.elem })));
+      else et.append(el("tr", {}, el("td", { text: e.addr.padStart(oct6len, "0") }), el("td", { text: e.exp }),
+        el("td", { text: e.got }), el("td", { text: e.diff }), el("td", { text: "M" + e.elem + " " + e.op + " bg " + e.bg })));
+    }
+  }
+}
+
+const BT_NAMES = { dhv: "DHV11", dlv: "DLV11", rlv: "RLV12" };
+function renderBoardTest() {
+  const bt = D.bt;
+  $("#dg-btstate").textContent = bt && !bt.result ? BT_NAMES[bt.test] + " TEST RUNNING" : "";
+  const res = $("#dg-btresult");
+  res.hidden = !(bt && bt.result);
+  if (bt && bt.result) {
+    const r = bt.result.result;
+    res.className = "dg-result " + (r === "pass" ? "ok" : "bad");
+    res.textContent = BT_NAMES[bt.test] + " at " + bt.csr + ": " + ({ pass: "PASS", fail: "FAIL", absent: "NOT FOUND" }[r] || r)
+      + (bt.result.fails ? "  \u00b7  " + bt.result.fails + " failed check(s)" : "");
+  }
+  const t = $("#dg-steps");
+  t.replaceChildren();
+  if (!bt) return;
+  for (const st of bt.steps) {
+    const badge = st.ok === 1 ? "OK" : st.ok === 0 ? "FAIL" : "INFO";
+    t.append(el("tr", {},
+      el("td", {}, el("span", { class: "dg-badge " + badge.toLowerCase(), text: badge })),
+      el("td", { text: st.name }), el("td", { text: st.msg })));
+  }
+}
+
+$$("[data-bt]").forEach((b) => b.addEventListener("click", () => {
+  const t = b.dataset.bt, a = $("#dg-" + t + "-csr").value.trim();
+  if (!octOk(a)) { toast("Address must be octal", true); return; }
+  D.test = t; D.bt = { test: t, csr: a, steps: [], result: null };
+  renderDiag();
+  diagSend(t + " " + a);
+}));
+
+async function diagStart() {
+  if (isRunning()) {
+    const r = S.status.runner;
+    const ok = await confirmBox("STOP THE EMULATION?", "Diagnostics need the bus to themselves. \"" + (r.label || "The emulation")
+      + "\" is stopped, and the PDP-11 CPU is HALTed. Anything running on the PDP-11 should be shut down first.", "STOP AND START");
+    if (!ok) return;
+    await POST("stop", {});
+    for (let i = 0; i < 40; i++) {
+      await new Promise((res) => setTimeout(res, 500));
+      S.status = await GET("status");
+      if (S.status.runner.state === "stopped") break;
+    }
+  }
+  D.ranges = []; D.devs = []; D.errs = []; D.bits = null; D.result = null; D.test = null; D.exlog = [];
+  await POST("start", { target: "diag" });
+  S.status = await GET("status");
+  renderStatus();
+  renderDiag();
+}
+
+$("#dg-start").addEventListener("click", () => diagStart().catch(fail));
+$("#dg-end").addEventListener("click", () => POST("stop", {}).then(() => setTimeout(pollStatusOnce, 800)).catch(fail));
+$("#dg-halt1").addEventListener("click", () => diagSend("halt 1"));
+$("#dg-halt0").addEventListener("click", () => diagSend("halt 0"));
+$("#dg-speed").addEventListener("click", () => diagSend("speed"));
+$("#dg-map").addEventListener("click", () => { D.test = "map"; renderDiag(); diagSend("map"); });
+$("#dg-iop").addEventListener("click", () => { D.test = "iop"; renderDiag(); diagSend("iop"); });
+$("#dg-exam").addEventListener("click", () => {
+  const a = $("#dg-addr").value.trim();
+  if (!octOk(a)) { toast("Address must be octal", true); return; }
+  diagSend("e " + a);
+});
+$("#dg-dep").addEventListener("click", () => {
+  const a = $("#dg-addr").value.trim(), v = $("#dg-val").value.trim();
+  if (!octOk(a) || !octOk(v)) { toast("Address and value must be octal", true); return; }
+  diagSend("d " + a + " " + v);
+});
+$("#dg-mrun").addEventListener("click", async () => {
+  const a = $("#dg-mstart").value.trim(), b = $("#dg-mend").value.trim();
+  if (!octOk(a) || !octOk(b)) { toast("Addresses must be octal", true); return; }
+  let mask = 0;
+  $$("#dg-bgs input").forEach((c) => { if (c.checked) mask |= +c.value; });
+  if (!mask) { toast("Choose at least one background", true); return; }
+  const ok = await confirmBox("OVERWRITE MEMORY?", "March U writes every word from " + a + " to " + b
+    + ". Whatever is stored there (a halted operating system, for one) is lost.", "RUN TEST");
+  if (!ok) return;
+  D.test = "march"; D.result = null; D.errs = []; D.bits = null; D.prog = null; D.pct = 0;
+  renderDiag();
+  diagSend("march " + a + " " + b + " " + mask);
+});
+$("#dg-mstop").addEventListener("click", () => diagSend("q"));
+
+async function pollStatusOnce() {
+  try { S.status = await GET("status"); renderStatus(); renderDiag(); } catch (e) { /* ignore */ }
+}
+
 (async function init() {
   setPhosphor(store.get("phosphor", "amber"));
   try {
@@ -1177,7 +1429,7 @@ $("#set-save").addEventListener("click", async () => {
   renderOperate();
   // deep links: #operate, #library, #configure/<config id>, ...
   const [v, arg] = ((location.hash || "").slice(1) || store.get("view", "operate")).split("/");
-  showView(["operate", "configure", "library", "autostart", "system"].includes(v) ? v : "operate");
+  showView(["operate", "configure", "library", "diag", "autostart", "system"].includes(v) ? v : "operate");
   const cur = (v === "configure" && arg) ? decodeURIComponent(arg) : store.get("curConfig", "");
   if (cur && S.configs.some((c) => c.id === cur) && S.catalog) openConfig(cur);
   setTimeout(pollStatus, 2000);

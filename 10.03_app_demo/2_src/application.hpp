@@ -96,6 +96,7 @@ public:
 	void menu_ddrmem_slave_only(const char *menu_code);
 	void menu_masterslave(const char *menu_code, bool with_CPU);
 	void menu_interrupts(const char *menu_code);
+	void menu_diag(const char *menu_code);
 	void menu_devices(const char *menu_code, bool with_CPU);
 	void menu_device_exercisers(const char *menu_code);
 

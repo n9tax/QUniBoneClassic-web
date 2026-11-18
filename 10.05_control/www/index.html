@@ -35,6 +35,7 @@
     <button class="paddle-nav g0" data-view="operate"><i></i><span>OPERATE</span></button>
     <button class="paddle-nav g0" data-view="configure"><i></i><span>CONFIGURE</span></button>
     <button class="paddle-nav g0" data-view="library"><i></i><span>LIBRARY</span></button>
+    <button class="paddle-nav g0 qbus-only" data-view="diag"><i></i><span>DIAGNOSTICS</span></button>
     <button class="paddle-nav g1" data-view="autostart"><i></i><span>AUTOSTART</span></button>
     <button class="paddle-nav g1" data-view="system"><i></i><span>SYSTEM</span></button>
   </nav>
@@ -215,6 +216,117 @@
         <button class="key" id="upd-reload" hidden title="Load the new version of this page">RELOAD PAGE</button>
       </div>
       <div class="printout" id="upd-out-wrap" hidden><pre id="upd-out"></pre></div>
+    </section>
+  </main>
+
+  <!-- ============================== DIAGNOSTICS ============================== -->
+  <main class="view" id="view-diag" hidden>
+    <section class="unit">
+      <div class="unit-head"><h2>DIAGNOSTICS SESSION</h2><span class="silk-dim" id="dg-state"></span></div>
+      <p class="hint">Starting a session <b>stops the PDP-11 CPU</b> (a HALT pulse leaves it waiting in ODT);
+        the QBone then reads and writes the boards by DMA, asking the CPU for the bus each time. A memory
+        test <b>overwrites the memory</b> it tests: shut the operating system down first (<code>halt</code>
+        in 11nix). In a backplane without a CPU the QBone takes the bus itself.</p>
+      <p class="dg-alpha"><b>ALPHA TEST STAGE.</b> Only the memory scan and the March U test have been checked on real boards. The DHV11, DLV11 and RLV12 tests have not met a real board yet: a FAIL from them may be the test's fault, not the board's.</p>
+      <div class="btn-row">
+        <button class="key key-start" id="dg-start">START SESSION</button>
+        <button class="key key-stop" id="dg-end">END SESSION</button>
+      </div>
+      <div class="btn-row small">
+        <button class="key" id="dg-halt1" title="Assert and hold QBUS HALT">HOLD HALT</button>
+        <button class="key" id="dg-halt0" title="Release QBUS HALT (the CPU stays in ODT)">RELEASE HALT</button>
+        <button class="key" id="dg-speed" title="Measure the DMA cycle time">DMA SPEED</button>
+      </div>
+      <dl class="facts" id="dg-facts"></dl>
+
+      <div class="unit-head sub"><h2>BUS SCAN</h2></div>
+      <div class="btn-row">
+        <button class="key" id="dg-map">SCAN MEMORY</button>
+        <button class="key" id="dg-iop">SCAN I/O PAGE</button>
+      </div>
+      <div class="dg-progress" id="dg-scan-prog" hidden><i></i></div>
+      <table class="dg-table" id="dg-ranges"></table>
+      <p class="hint" id="dg-ranges-hint" hidden>Click a memory range to test it.</p>
+      <table class="dg-table" id="dg-devs"></table>
+
+      <div class="unit-head sub"><h2>EXAMINE / DEPOSIT</h2></div>
+      <div class="row2">
+        <label class="field"><span>Address (octal)</span><input id="dg-addr" spellcheck="false" placeholder="17777560"></label>
+        <label class="field"><span>Value (octal)</span><input id="dg-val" spellcheck="false" placeholder="0"></label>
+      </div>
+      <div class="btn-row">
+        <button class="key" id="dg-exam">EXAMINE</button>
+        <button class="key" id="dg-dep">DEPOSIT</button>
+      </div>
+      <div class="printout"><pre id="dg-exlog"></pre></div>
+    </section>
+
+    <section class="unit">
+      <div class="unit-head"><h2>MEMORY TEST · MARCH U</h2><span class="silk-dim" id="dg-mstate"></span></div>
+      <p class="hint">March U, word by word: write the background everywhere; then up (r0,w1,r1,w0); up (r0,w1);
+        down (r1,w0,r0,w1); down (r1,w0). It finds stuck bits, transition faults, coupling between cells
+        and address decoder faults. Each background below is one full run; "1" is its complement.</p>
+      <div class="row2">
+        <label class="field"><span>First address (octal)</span><input id="dg-mstart" spellcheck="false" value="0"></label>
+        <label class="field"><span>Last address (octal)</span><input id="dg-mend" spellcheck="false" value="757776"></label>
+      </div>
+      <div class="dg-bgs" id="dg-bgs">
+        <label class="check"><input type="checkbox" value="1" checked><span>000000</span></label>
+        <label class="check"><input type="checkbox" value="2" checked><span>052525</span></label>
+        <label class="check"><input type="checkbox" value="4" checked><span>031463</span></label>
+        <label class="check"><input type="checkbox" value="8" checked><span>007417</span></label>
+        <label class="check"><input type="checkbox" value="16" checked><span>000377</span></label>
+      </div>
+      <div class="btn-row">
+        <button class="key key-start" id="dg-mrun">RUN TEST</button>
+        <button class="key key-stop" id="dg-mstop">STOP TEST</button>
+      </div>
+      <div class="dg-progress" id="dg-mprog"><i></i></div>
+      <div class="dg-line" id="dg-mline"></div>
+      <div class="dg-result" id="dg-mresult" hidden></div>
+      <div class="unit-head sub"><h2>ERRORS PER DATA BIT</h2></div>
+      <div class="dg-bits" id="dg-bits"></div>
+      <p class="hint">A bit that fails everywhere points to one RAM chip (or its data buffer). Errors spread
+        over all bits at some addresses point to addressing or refresh.</p>
+      <div class="unit-head sub"><h2>ERRORS</h2><span class="silk-dim" id="dg-errcount"></span></div>
+      <div class="dg-errwrap"><table class="dg-table" id="dg-errs"></table></div>
+    </section>
+
+    <section class="unit dg-wide">
+      <div class="unit-head"><h2>BOARD TESTS</h2><span class="silk-dim" id="dg-btstate"></span></div>
+      <div class="dg-cards">
+        <div class="dg-card">
+          <h3>DHV11 <small>M3104 &middot; 8 serial lines</small></h3>
+          <p class="hint">Master reset runs the board's own self-test (up to 2.5 s); its 8 result words are
+            checked. Then each line sends two characters to itself through its internal loopback. No plugs needed.</p>
+          <label class="field"><span>CSR (octal)</span><input id="dg-dhv-csr" spellcheck="false" value="760440"></label>
+          <button class="key key-start" data-bt="dhv">TEST DHV11</button>
+        </div>
+        <div class="dg-card">
+          <h3>DLV11 <small>M7940 &middot; 1 serial line</small></h3>
+          <p class="hint">Registers, and the transmitter's character time (gives the baud rate). The M7940 has
+            no internal loopback: with a plug joining pins 2 and 3 the receiver is tested too. Not at 777560 or
+            776500 while the KDF11-B's own serial ports are switched on.</p>
+          <label class="field"><span>RCSR (octal)</span><input id="dg-dlv-csr" spellcheck="false" value="776500"></label>
+          <button class="key key-start" data-bt="dlv">TEST DLV11</button>
+        </div>
+        <div class="dg-card">
+          <h3>RLV12 <small>M8061 &middot; RL01/RL02 controller</small></h3>
+          <p class="hint">INIT, register read-back (BA, DA, BAE, CS), and Get Status on drives 0-3. With no drive
+            each status ends in "operation incomplete" after about half a second, which shows the controller's
+            sequencer runs. The QBone's own RL emulation must be off (same address).</p>
+          <label class="field"><span>CSR (octal)</span><input id="dg-rlv-csr" spellcheck="false" value="774400"></label>
+          <button class="key key-start" data-bt="rlv">TEST RLV12</button>
+        </div>
+        <div class="dg-card">
+          <h3>KDF11-B <small>M8189 &middot; the CPU</small></h3>
+          <p class="hint">The CPU board's own registers (serial ports, line clock, MMU, boot ROM) answer only its
+            own CPU, not the QBone, so they cannot be tested from here. What the QBone does show: the board grants
+            the bus (every DMA here asks it for the bus). DEC's XXDP diagnostics can test it from an emulated RL02.</p>
+        </div>
+      </div>
+      <div class="dg-result" id="dg-btresult" hidden></div>
+      <table class="dg-table dg-steps" id="dg-steps"></table>
     </section>
   </main>
 

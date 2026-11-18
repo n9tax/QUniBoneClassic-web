@@ -103,6 +103,7 @@ OBJECTS = $(OBJDIR)/application.o	\
 	$(OBJDIR)/menu_qunibus_signals.o	\
 	$(OBJDIR)/menu_masterslave.o	\
 	$(OBJDIR)/menu_interrupts.o	\
+	$(OBJDIR)/menu_diag.o	\
 	$(OBJDIR)/menu_ddrmem_slave_only.o \
 	$(OBJDIR)/menu_devices.o \
 	$(OBJDIR)/menu_device_exercisers.o \
@@ -242,6 +243,9 @@ $(OBJDIR)/menu_masterslave.o :  menu_masterslave.cpp application.hpp
 	$(CC) $(CCFLAGS) $< -o $@
 
 $(OBJDIR)/menu_interrupts.o :  menu_interrupts.cpp application.hpp
+	$(CC) $(CCFLAGS) $< -o $@
+
+$(OBJDIR)/menu_diag.o :  menu_diag.cpp application.hpp
 	$(CC) $(CCFLAGS) $< -o $@
 
 $(OBJDIR)/menu_devices.o :  menu_devices.cpp application.hpp

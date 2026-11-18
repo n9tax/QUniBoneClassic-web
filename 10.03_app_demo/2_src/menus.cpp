@@ -269,6 +269,9 @@ void application_c::menu_main(void)
             // printf("de          Device Exerciser: work with devices on the " QUNIBUS_NAME " without PDP-11 CPU arbitration\n");
             printf(
                 "m           Full memory slave emulation with DMA bus master functions by PDP-11 CPU.\n");
+#if defined(QBUS)
+            printf("dg          Diagnostics (ALPHA): test real boards (memory map, I/O page, March U, board tests), CPU waits in ODT\n");
+#endif
             printf("i           Info, help\n");
             printf("q           Quit\n");
         }
@@ -305,6 +308,10 @@ void application_c::menu_main(void)
                 menu_device_exercisers("DE");
             } else if (!strcasecmp(opcode, "m")) {
                 menu_masterslave("M", /*with_CPU*/true);
+#if defined(QBUS)
+            } else if (!strcasecmp(opcode, "dg")) {
+                menu_diag("DG");
+#endif
             } else if (!strcasecmp(opcode, "i")) {
                 menu_info("I");
             } else {
