@@ -687,3 +687,12 @@ button.rocker:disabled { cursor: not-allowed; opacity: .5; }
 .fl-table td.fl-acts { white-space: nowrap; text-align: right; }
 .key.mini { padding: 3px 9px; font-size: 11px; min-height: 0; margin-left: 4px; text-decoration: none; display: inline-block; }
 #fl-text { width: 100%; min-height: 55vh; white-space: pre; tab-size: 8; }
+.dg-line.dg-warn { color: var(--warn); }
+.dg-check { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 2px; font-size: 13.5px; color: var(--silk-dim); cursor: pointer; }
+.dg-check input { margin-top: 3px; }
+.dg-check b { color: var(--silk); }
+#confirm-text { white-space: pre-line; }
+.dg-base { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
+.dg-base .label { margin: 0 4px 0 0; }
+.dg-base .hint { margin: 0 0 0 6px; font-size: 12px; }
+.dg-base .key[aria-pressed="true"] { background: var(--lamp-amber, #ffb12a); color: #1b1408; }

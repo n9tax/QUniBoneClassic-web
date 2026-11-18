@@ -89,12 +89,38 @@ static uint64_t now_us(void)
 static bool diag_client = false;
 static bool diag_nogrant = false;   // a DMA got no bus grant: the test must stop
 
+// A request that gets no grant stays queued for good: the PRU keeps waiting for
+// DMGI, and neither switching to no-arbitration nor INIT ends it (tried on the
+// real bus: the request never completes, and a new request on the same slot
+// then fails an assertion in qunibusadapter). So after a lost grant every
+// further DMA of the session fails at once, and the page tells the user to
+// start again with "No CPU in the backplane" ticked (it sends "arb none" first).
+static bool diag_broken = false;
+
 // one DMA transaction, no throttle. false = bus timeout (no RPLY) or no grant
 static bool diag_dma(uint8_t cycle, uint32_t addr, uint16_t *buf, unsigned words)
 {
     dma_request_c *req = qunibus->dma_request;
+    if (diag_broken)
+        return false;
     if (!diag_client) {
-        qunibusadapter->DMA(*req, true, cycle, addr, buf, words);
+        // no arbitration: a cycle still finishes in microseconds (or times out
+        // after 8 us without RPLY); one that takes a second never will.
+        qunibusadapter->DMA(*req, false, cycle, addr, buf, words);
+        uint64_t t0 = now_us();
+        while (!req->complete) {
+            if (now_us() - t0 > 1000000 + words * 50u) {
+                printf("@DG {\"ev\":\"busstuck\",\"addr\":\"%o\"}\n", addr);
+                printf("A bus cycle at %o never finished: the bus is not idle (SYNC or RPLY stuck?).\n"
+                       "Is the bus terminated? The CPU board normally terminates it; without a CPU\n"
+                       "fit a terminator. End this session and start again.\n", addr);
+                fflush(stdout);
+                diag_nogrant = true;
+                diag_broken = true;
+                return false;
+            }
+            usleep(5);
+        }
         return req->success;
     }
     // with arbitration: never wait forever for a grant
@@ -102,14 +128,12 @@ static bool diag_dma(uint8_t cycle, uint32_t addr, uint16_t *buf, unsigned words
     uint64_t t0 = now_us();
     while (!req->complete) {
         if (now_us() - t0 > 1000000) {
-            // no DMGI within 1 s: finish the request without arbitration
             printf("@DG {\"ev\":\"nogrant\",\"addr\":\"%o\"}\n", addr);
-            printf("No bus grant from the CPU within 1 s: switching to no-arbitration mode.\n");
-            qunibus->set_arbitrator_active(false);
-            diag_client = false;
+            printf("No bus grant within 1 s: no CPU in the backplane? End this session and start it\n"
+                   "again with \"No CPU in the backplane\" ticked (or type \"arb none\" first).\n");
+            fflush(stdout);
             diag_nogrant = true;
-            while (!req->complete)
-                usleep(1000);
+            diag_broken = true;
             return false;
         }
         usleep(5);
@@ -172,6 +196,58 @@ static const char *known_name(uint32_t ofs)
 
 // ---------------------------------------------------------------------------
 // map: probe the first and last word of every block below the I/O page
+// Mirror check after a map: a board that decodes fewer address lines than it
+// should answers at more addresses than it has memory. Write a different tag
+// into the first word of every 2 KB block that answered, read all back: a
+// block holding another block's tag is the same RAM seen twice. The words
+// touched are read first and put back afterwards. Returns the real size in KB.
+#define MIRROR_STEP 2048u
+static unsigned diag_mirrors(void)
+{
+    static uint32_t addr[4096];
+    static uint16_t saved[4096];
+    unsigned n = 0, mirrors = 0, reported = 0;
+    uint32_t limit = qunibus->iopage_start_addr;
+    uint16_t w;
+
+    // every 2 KB block whose first and last words answer (same rule as the map)
+    for (uint32_t a = 0; a < limit && n < 4096; a += MIRROR_STEP)
+        if (rd(a, &w) && rd(a + MIRROR_STEP - 2, &w))
+            addr[n++] = a;
+    if (n == 0)
+        return 0;
+    for (unsigned i = 0; i < n; i++)
+        rd(addr[i], &saved[i]);
+    for (unsigned i = 0; i < n; i++)
+        wr(addr[i], (uint16_t)(0140000 | i));     // tags 140000 + block number
+    for (unsigned i = 0; i < n; i++) {
+        rd(addr[i], &w);
+        if (w != (uint16_t)(0140000 | i)) {
+            mirrors++;
+            unsigned j = w & 07777;
+            if (reported < 20 && (w & 0170000) == 0140000 && j < n) {
+                printf("%08o is the same memory as %08o\n", addr[i], addr[j]);
+                printf("@DG {\"ev\":\"mirror\",\"addr\":\"%o\",\"same_as\":\"%o\"}\n", addr[i], addr[j]);
+                reported++;
+            } else if (reported < 20) {
+                printf("%08o does not keep what was written (wrote %06o, read %06o)\n", addr[i],
+                       0140000 | i, w);
+                printf("@DG {\"ev\":\"mirror\",\"addr\":\"%o\",\"wrote\":\"%o\",\"read\":\"%o\"}\n", addr[i],
+                       0140000 | i, w);
+                reported++;
+            }
+        }
+    }
+    for (unsigned i = n; i-- > 0;)
+        wr(addr[i], saved[i]);
+    unsigned real_kb = (n - mirrors) * MIRROR_STEP / 1024;
+    if (mirrors)
+        printf("Mirror check: %u of %u blocks are mirrors: %u KB of real memory\n", mirrors, n, real_kb);
+    else
+        printf("Mirror check: no mirrors, %u KB of real memory\n", real_kb);
+    return real_kb;
+}
+
 static void diag_map(unsigned blockwords)
 {
     uint32_t limit = qunibus->iopage_start_addr;
@@ -212,7 +288,9 @@ static void diag_map(unsigned blockwords)
         nranges++;
     }
     printf("%u range(s), %u KB in all\n", nranges, total / 1024);
-    printf("@DG {\"ev\":\"done\",\"test\":\"map\",\"ranges\":%u,\"kb\":%u}\n", nranges, total / 1024);
+    unsigned real_kb = diag_mirrors();
+    printf("@DG {\"ev\":\"done\",\"test\":\"map\",\"ranges\":%u,\"kb\":%u,\"real_kb\":%u}\n", nranges, total / 1024,
+           real_kb);
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +343,8 @@ struct march_state {
     unsigned errors;
     unsigned timeouts;
     unsigned bitcount[16];  // errors per data bit
+    unsigned blockerr[512]; // errors per 8 KB block (22 bit: 4 MB / 8 KB)
+    uint16_t blockbits[512]; // which bits failed in that block
     bool stopped;
     uint64_t t0;
     uint64_t last_progress;
@@ -281,6 +361,10 @@ static void march_error(march_state &s, uint32_t addr, uint16_t expected, uint16
     for (int b = 0; b < 16; b++)
         if (diff & (1 << b))
             s.bitcount[b]++;
+    if ((addr >> 13) < 512) {
+        s.blockerr[addr >> 13]++;
+        s.blockbits[addr >> 13] |= diff;
+    }
     if (s.errors <= MARCH_MAX_REPORTED) {
         printf("ERROR at %08o: expected %06o, read %06o, bits %06o (M%d, %s)\n", addr, expected, found, diff, s.element, op);
         printf("@DG {\"ev\":\"err\",\"addr\":\"%o\",\"exp\":\"%06o\",\"got\":\"%06o\",\"diff\":\"%06o\","
@@ -310,7 +394,7 @@ static bool march_tick(march_state &s, unsigned n)
         if (diag_stop_requested())
             s.stopped = true;
     }
-    return !s.stopped && s.timeouts < 1000 && !diag_nogrant;
+    return !s.stopped && s.timeouts < 1000 && !diag_nogrant && !diag_broken;
 }
 
 // read and compare
@@ -427,6 +511,24 @@ static void diag_march(uint32_t start, uint32_t end, unsigned patterns)
     printf("@DG {\"ev\":\"bits\",\"counts\":[");
     for (int b = 0; b < 16; b++)
         printf("%s%u", b ? "," : "", s.bitcount[b]);
+    printf("]}\n");
+    // where the errors are: runs of 8 KB blocks with the same failing bits
+    printf("@DG {\"ev\":\"blocks\",\"list\":[");
+    bool first = true;
+    for (unsigned i = 0; i < 512;) {
+        if (!s.blockerr[i]) {
+            i++;
+            continue;
+        }
+        unsigned j = i, n = 0;
+        while (j < 512 && s.blockerr[j] && s.blockbits[j] == s.blockbits[i])
+            n += s.blockerr[j++];
+        printf("Errors %08o - %08o: %u, bits %06o\n", i << 13, (j << 13) - 2, n, s.blockbits[i]);
+        printf("%s{\"start\":\"%o\",\"end\":\"%o\",\"n\":%u,\"bits\":\"%06o\"}", first ? "" : ",",
+               i << 13, (j << 13) - 2, n, s.blockbits[i]);
+        first = false;
+        i = j;
+    }
     printf("]}\n");
     const char *result = s.stopped ? "stopped" : (s.timeouts >= 1000 ? "aborted" : (s.errors || s.timeouts ? "fail" : "pass"));
     printf("March U %s: %u errors, %u bus timeouts, %.1f s\n", result, s.errors, s.timeouts, secs);
@@ -804,7 +906,7 @@ void application_c::menu_diag(const char *menu_code)
     // arbitrator (DMR/DMGI/SACK).  Taking the bus without arbitration while the CPU
     // is held in HALT failed: the KDF11-B in halt mode still makes bus cycles, and
     // about 1 in 20 DMA cycles timed out.  Without a CPU nothing grants the bus:
-    // the first DMA then falls back to no arbitration (diag_dma()).
+    // "arb none" first (the page sends it for "No CPU in the backplane").
     qunibus->set_halt(true);
     usleep(100000);
     qunibus->set_halt(false);
@@ -813,6 +915,7 @@ void application_c::menu_diag(const char *menu_code)
     diag_client = true;
     qunibus->set_arbitrator_active(true);
 
+    diag_broken = false;
     printf("@DG {\"ev\":\"ready\",\"aw\":%d,\"iopage\":\"%o\",\"halt\":%d,\"arb\":\"client\"}\n",
            qunibus->addr_width, qunibus->iopage_start_addr, halted);
 

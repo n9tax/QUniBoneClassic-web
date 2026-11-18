@@ -267,10 +267,19 @@
         test <b>overwrites the memory</b> it tests: shut the operating system down first (<code>halt</code>
         in 11nix). In a backplane without a CPU the QBone takes the bus itself.</p>
       <p class="dg-alpha"><b>ALPHA TEST STAGE.</b> Only the memory scan and the March U test have been checked on real boards. The DHV11, DLV11 and RLV12 tests have not met a real board yet: a FAIL from them may be the test's fault, not the board's.</p>
+      <div class="dg-base" role="radiogroup" aria-label="Number base">
+        <span class="label">Numbers in</span>
+        <button class="key mini" data-base="oct" title="Octal, as DEC writes them">OCT</button>
+        <button class="key mini" data-base="hex" title="Hexadecimal">HEX</button>
+        <button class="key mini" data-base="bin" title="Binary">BIN</button>
+        <span class="hint">Boxes take this base too, or a prefix: 0o17, 0x1F, 0b1010</span>
+      </div>
       <div class="btn-row">
         <button class="key key-start" id="dg-start">START SESSION</button>
         <button class="key key-stop" id="dg-end">END SESSION</button>
       </div>
+      <label class="dg-check"><input type="checkbox" id="dg-nocpu"> <span><b>No CPU in the backplane</b>: the QBone is
+        the only bus master (bench tests, or a box with the CPU board pulled). Set this before START SESSION.</span></label>
       <div class="btn-row small">
         <button class="key" id="dg-halt1" title="Assert and hold QBUS HALT">HOLD HALT</button>
         <button class="key" id="dg-halt0" title="Release QBUS HALT (the CPU stays in ODT)">RELEASE HALT</button>
@@ -284,14 +293,16 @@
         <button class="key" id="dg-iop">SCAN I/O PAGE</button>
       </div>
       <div class="dg-progress" id="dg-scan-prog" hidden><i></i></div>
+      <div class="dg-result ok" id="dg-mapsum" hidden></div>
       <table class="dg-table" id="dg-ranges"></table>
+      <table class="dg-table" id="dg-mirrors"></table>
       <p class="hint" id="dg-ranges-hint" hidden>Click a memory range to test it.</p>
       <table class="dg-table" id="dg-devs"></table>
 
       <div class="unit-head sub"><h2>EXAMINE / DEPOSIT</h2></div>
       <div class="row2">
-        <label class="field"><span>Address (octal)</span><input id="dg-addr" spellcheck="false" placeholder="17777560"></label>
-        <label class="field"><span>Value (octal)</span><input id="dg-val" spellcheck="false" placeholder="0"></label>
+        <label class="field"><span>Address (<b class="nbname">octal</b>)</span><input id="dg-addr" spellcheck="false" placeholder="17777560"></label>
+        <label class="field"><span>Value (<b class="nbname">octal</b>)</span><input id="dg-val" spellcheck="false" placeholder="0"></label>
       </div>
       <div class="btn-row">
         <button class="key" id="dg-exam">EXAMINE</button>
@@ -306,15 +317,15 @@
         down (r1,w0,r0,w1); down (r1,w0). It finds stuck bits, transition faults, coupling between cells
         and address decoder faults. Each background below is one full run; "1" is its complement.</p>
       <div class="row2">
-        <label class="field"><span>First address (octal)</span><input id="dg-mstart" spellcheck="false" value="0"></label>
-        <label class="field"><span>Last address (octal)</span><input id="dg-mend" spellcheck="false" value="757776"></label>
+        <label class="field"><span>First address (<b class="nbname">octal</b>)</span><input id="dg-mstart" spellcheck="false" value="0"></label>
+        <label class="field"><span>Last address (<b class="nbname">octal</b>)</span><input id="dg-mend" spellcheck="false" value="757776"></label>
       </div>
       <div class="dg-bgs" id="dg-bgs">
-        <label class="check"><input type="checkbox" value="1" checked><span>000000</span></label>
-        <label class="check"><input type="checkbox" value="2" checked><span>052525</span></label>
-        <label class="check"><input type="checkbox" value="4" checked><span>031463</span></label>
-        <label class="check"><input type="checkbox" value="8" checked><span>007417</span></label>
-        <label class="check"><input type="checkbox" value="16" checked><span>000377</span></label>
+        <label class="check"><input type="checkbox" value="1" checked><span data-w="0">000000</span></label>
+        <label class="check"><input type="checkbox" value="2" checked><span data-w="052525">052525</span></label>
+        <label class="check"><input type="checkbox" value="4" checked><span data-w="031463">031463</span></label>
+        <label class="check"><input type="checkbox" value="8" checked><span data-w="007417">007417</span></label>
+        <label class="check"><input type="checkbox" value="16" checked><span data-w="000377">000377</span></label>
       </div>
       <div class="btn-row">
         <button class="key key-start" id="dg-mrun">RUN TEST</button>
@@ -327,6 +338,10 @@
       <div class="dg-bits" id="dg-bits"></div>
       <p class="hint">A bit that fails everywhere points to one RAM chip (or its data buffer). Errors spread
         over all bits at some addresses point to addressing or refresh.</p>
+      <div class="unit-head sub"><h2>WHERE THE ERRORS ARE</h2></div>
+      <table class="dg-table" id="dg-blocks"></table>
+      <p class="hint" id="dg-blocks-hint" hidden>Each row is a stretch of memory (8 KB steps) where the same bits failed.
+        One bit failing over a whole bank of a board points to one RAM chip: the chip for that bit in that bank.</p>
       <div class="unit-head sub"><h2>ERRORS</h2><span class="silk-dim" id="dg-errcount"></span></div>
       <div class="dg-errwrap"><table class="dg-table" id="dg-errs"></table></div>
     </section>
@@ -338,7 +353,7 @@
           <h3>DHV11 <small>M3104 &middot; 8 serial lines</small></h3>
           <p class="hint">Master reset runs the board's own self-test (up to 2.5 s); its 8 result words are
             checked. Then each line sends two characters to itself through its internal loopback. No plugs needed.</p>
-          <label class="field"><span>CSR (octal)</span><input id="dg-dhv-csr" spellcheck="false" value="760440"></label>
+          <label class="field"><span>CSR (<b class="nbname">octal</b>)</span><input id="dg-dhv-csr" spellcheck="false" value="760440"></label>
           <button class="key key-start" data-bt="dhv">TEST DHV11</button>
         </div>
         <div class="dg-card">
@@ -346,7 +361,7 @@
           <p class="hint">Registers, and the transmitter's character time (gives the baud rate). The M7940 has
             no internal loopback: with a plug joining pins 2 and 3 the receiver is tested too. Not at 777560 or
             776500 while the KDF11-B's own serial ports are switched on.</p>
-          <label class="field"><span>RCSR (octal)</span><input id="dg-dlv-csr" spellcheck="false" value="776500"></label>
+          <label class="field"><span>RCSR (<b class="nbname">octal</b>)</span><input id="dg-dlv-csr" spellcheck="false" value="776500"></label>
           <button class="key key-start" data-bt="dlv">TEST DLV11</button>
         </div>
         <div class="dg-card">
@@ -354,7 +369,7 @@
           <p class="hint">INIT, register read-back (BA, DA, BAE, CS), and Get Status on drives 0-3. With no drive
             each status ends in "operation incomplete" after about half a second, which shows the controller's
             sequencer runs. The QBone's own RL emulation must be off (same address).</p>
-          <label class="field"><span>CSR (octal)</span><input id="dg-rlv-csr" spellcheck="false" value="774400"></label>
+          <label class="field"><span>CSR (<b class="nbname">octal</b>)</span><input id="dg-rlv-csr" spellcheck="false" value="774400"></label>
           <button class="key key-start" data-bt="rlv">TEST RLV12</button>
         </div>
         <div class="dg-card">

@@ -152,6 +152,8 @@ def diag_menu(code):
             return
         if op == "halt" and len(f) == 2:
             dg({"ev": "halt", "halt": int(f[1] != "0")})
+        elif op == "arb" and len(f) == 2:
+            dg({"ev": "arb", "mode": "client" if f[1].lower() == "client" else "none"})
         elif op == "info":
             dg({"ev": "info", "aw": aw, "iopage": iopage, "halt": 0, "arb": "client"})
         elif op == "speed":
@@ -162,7 +164,7 @@ def diag_menu(code):
                 dg({"ev": "progress", "pct": pct})
                 time.sleep(0.3)
             dg({"ev": "range", "start": "0", "end": "757776", "kb": 248})
-            dg({"ev": "done", "test": "map", "ranges": 1, "kb": 248})
+            dg({"ev": "done", "test": "map", "ranges": 1, "kb": 248, "real_kb": 248})
         elif op == "iop":
             dg({"ev": "start", "test": "iop", "base": iopage})
             for a, b, n in (("772300", "772376", "Kernel PDR/PAR (MMU, 172300)"),
@@ -184,6 +186,7 @@ def diag_menu(code):
             counts = [0] * 16
             counts[6] = 2
             dg({"ev": "bits", "counts": counts})
+            dg({"ev": "blocks", "list": [{"start": "120000", "end": "137776", "n": 2, "bits": "000100"}]})
             dg({"ev": "done", "test": "march", "result": "fail", "errors": 2, "timeouts": 0, "secs": 312.5})
         elif op in ("dhv", "dlv", "rlv"):
             csr = f[1] if len(f) > 1 else {"dhv": "760440", "dlv": "776500", "rlv": "774400"}[op]

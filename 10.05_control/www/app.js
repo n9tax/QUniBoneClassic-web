@@ -1321,55 +1321,140 @@ function diagFeed(text) {
 }
 
 function diagEvent(ev) {
+  D.lastEv = Date.now();
   switch (ev.ev) {
     case "ready": case "info":
-      D.halt = ev.halt; D.aw = ev.aw; D.iopage = ev.iopage; D.arb = ev.arb || D.arb; break;
+      D.halt = ev.halt; D.aw = ev.aw; D.iopage = ev.iopage; D.arb = ev.arb || D.arb;
+      if (ev.ev === "ready") {
+        D.nogrant = false; D.stuck = false; D.busstuck = false;
+        if ($("#dg-nocpu").checked) diagSend("arb none");   // before any test touches the bus
+      }
+      break;
     case "arb": D.arb = ev.mode; break;
     case "nogrant":
-      D.arb = "none";
-      toast("No bus grant from a CPU: testing without arbitration (no CPU in the backplane?)");
+      D.nogrant = true;
+      toast("No CPU granted the bus: END SESSION, tick \"No CPU in the backplane\", start again", true);
       break;
+    case "stuck": D.stuck = true; toast("The QBone's bus request is stuck: END SESSION and start again", true); break;
     case "halt": D.halt = ev.halt; break;
     case "step": if (D.bt) D.bt.steps.push(ev); break;
     case "start":
-      D.test = ev.test; D.pct = 0; D.prog = null;
+      D.test = ev.test; D.pct = 0; D.prog = null; D.stuck = false;
       if (["dhv", "dlv", "rlv"].includes(ev.test)) D.bt = { test: ev.test, csr: ev.csr, steps: [], result: null };
-      if (ev.test === "map") D.ranges = [];
+      if (ev.test === "map") { D.ranges = []; D.mirrors = []; D.mapDone = null; }
       if (ev.test === "iop") D.devs = [];
-      if (ev.test === "march") { D.errs = []; D.bits = null; D.result = null; D.march = ev; }
+      if (ev.test === "march") { D.errs = []; D.bits = null; D.blocks = null; D.result = null; D.march = ev; }
       break;
     case "progress": D.pct = ev.pct; D.prog = ev; break;
     case "range": D.ranges.push(ev); break;
+    case "mirror": (D.mirrors = D.mirrors || []).push(ev); break;
+    case "busstuck": D.nogrant = true; D.busstuck = true;
+      toast("A bus cycle never finished: is the bus terminated? END SESSION and start again", true); break;
     case "dev": D.devs.push(ev); break;
     case "err": if (D.errs.length < 200) D.errs.push(ev); break;
     case "timeout": if (D.errs.length < 200) D.errs.push(Object.assign({ to: true }, ev)); break;
     case "bits": D.bits = ev.counts; break;
+    case "blocks": D.blocks = ev.list; break;
     case "done":
       if (ev.test === "march") D.result = ev;
+      if (ev.test === "map") {
+        D.mapDone = ev;
+        if (D.ranges.length) { $("#dg-mstart").value = fmtA(D.ranges[0].start).replace(/ /g, ""); $("#dg-mend").value = fmtA(D.ranges[0].end).replace(/ /g, ""); }
+      }
       if (D.bt && ev.test === D.bt.test) D.bt.result = ev;
       D.test = null; D.pct = 100; break;
     case "stopped": D.test = null; if (D.march) D.result = { result: "stopped" }; break;
     case "fail": toast(ev.msg, true); D.test = null; break;
     case "speed": D.speed = ev; break;
     case "exam":
-      D.exlog.push(ev.timeout ? ev.addr.padStart(oct6len, "0") + ": bus timeout (nothing answers)" : ev.addr.padStart(oct6len, "0") + ": " + ev.val);
+      D.exlog.push(ev);
       break;
     case "deposit":
-      D.exlog.push(ev.addr.padStart(oct6len, "0") + " <- " + ev.val + (ev.timeout ? "  bus timeout (nothing answers)" : ""));
+      D.exlog.push(ev);
       break;
   }
   if (D.exlog.length > 200) D.exlog.splice(0, D.exlog.length - 200);
 }
 
-function diagSend(cmd) {
-  if (!diagActive()) { toast("Start the diagnostics session first", true); return Promise.resolve(); }
+setInterval(() => { if (S.view === "diag" && D.test) renderDiag(); }, 1000);
+$("#dg-nocpu").checked = !!store.get("dgNoCpu", false);
+$("#dg-nocpu").addEventListener("change", () => store.set("dgNoCpu", $("#dg-nocpu").checked));
+
+async function diagSend(cmd) {
+  if (!diagActive()) {
+    try { S.status = await GET("status"); renderStatus(); } catch (e) { /* no connection: reported below */ }
+  }
+  if (!diagActive()) {
+    toast("The diagnostics session is not running (state: " + (S.status ? S.status.runner.state + ", " + S.status.runner.target : "unknown") + ")", true);
+    return Promise.resolve();
+  }
   return POST("console", { text: cmd + "\n" }).catch(fail);
 }
 
 const octOk = (t) => /^[0-7]+$/.test((t || "").trim());
 const oct6len = 6;   // octal addresses: at least 6 digits (22-bit ones have 8)
 
+// Number base for everything the DIAGNOSTICS page shows. dg talks octal;
+// the page converts both ways.
+let numBase = store.get("dgBase", "oct");
+const BASES = { oct: { radix: 8, name: "octal" }, hex: { radix: 16, name: "hex" }, bin: { radix: 2, name: "binary" } };
+function group(str, n) {           // "000100000000" -> "0001 0000 0000"
+  let out = "";
+  for (let i = str.length; i > 0; i -= n) out = str.slice(Math.max(0, i - n), i) + (out ? " " + out : "");
+  return out;
+}
+function fmtNum(v, bits) {         // v: number
+  if (numBase === "hex") return v.toString(16).toUpperCase().padStart(Math.ceil(bits / 4), "0");
+  if (numBase === "bin") return group(v.toString(2).padStart(bits, "0"), 4);
+  return v.toString(8).padStart(Math.ceil(bits / 3), "0");
+}
+// an address / a 16-bit word, given as dg's octal string
+function fmtA(o) { const v = parseInt(o, 8); return isNaN(v) ? String(o) : fmtNum(v, v > 0o777777 ? 22 : 18); }
+function fmtW(o) { const v = parseInt(o, 8); return isNaN(v) ? String(o) : fmtNum(v, 16); }
+// text typed into a box -> number (prefix 0o / 0x / 0b, else the chosen base), or null
+function parseNum(t, base) {
+  let s = String(t || "").trim().replace(/[\s_]/g, "").toLowerCase();
+  let radix = BASES[base || numBase].radix;
+  const m = /^0([oxb])(.*)$/.exec(s);
+  if (m) { radix = { o: 8, x: 16, b: 2 }[m[1]]; s = m[2]; }
+  const ok = { 8: /^[0-7]+$/, 16: /^[0-9a-f]+$/, 2: /^[01]+$/ }[radix];
+  if (!ok.test(s)) return null;
+  const v = parseInt(s, radix);
+  return v <= 0o17777777 ? v : null;
+}
+const toOct = (v) => v.toString(8);
+const ADDR_BOXES = ["#dg-mstart", "#dg-mend", "#dg-addr", "#dg-dhv-csr", "#dg-dlv-csr", "#dg-rlv-csr"];
+function setBase(b) {
+  const old = numBase;
+  // re-write what is in the boxes in the new base
+  const convert = (id, bits) => {
+    const e = $(id); if (!e || !e.value.trim()) return;
+    const v = parseNum(e.value, old); if (v === null) return;
+    numBase = b; e.value = fmtNum(v, bits).replace(/ /g, ""); numBase = old;
+  };
+  ADDR_BOXES.forEach((id) => convert(id, 18));
+  convert("#dg-val", 16);
+  numBase = b;
+  store.set("dgBase", b);
+  $$(".dg-base [data-base]").forEach((k) => k.setAttribute("aria-pressed", k.dataset.base === b ? "true" : "false"));
+  $$(".nbname").forEach((e) => { e.textContent = BASES[b].name; });
+  $$("[data-w]").forEach((e) => { e.textContent = fmtW(e.dataset.w); });
+  $("#dg-addr").placeholder = fmtA("17777560").replace(/ /g, "");
+  renderDiag();
+}
+$$(".dg-base [data-base]").forEach((k) => k.addEventListener("click", () => setBase(k.dataset.base)));
+// boxes start in octal in the HTML: convert to the remembered base
+{ const want = numBase; numBase = "oct"; setTimeout(() => setBase(want), 0); }
+
 function renderDiag() {
+  try { renderDiagInner(); }
+  catch (e) {
+    console.error(e);
+    toast("Page error: " + e.message + " (please tell Claude)", true);
+  }
+}
+
+function renderDiagInner() {
   if (!$("#view-diag")) return;
   const active = diagActive();
   const r = S.status ? S.status.runner : null;
@@ -1387,10 +1472,11 @@ function renderDiag() {
   facts.replaceChildren();
   const fact = (k, v) => facts.append(el("dt", { text: k }), el("dd", { text: v }));
   if (active) {
-    fact("CPU", D.halt ? "HALT held by the QBone" : "stopped, waiting in ODT (HALT pulsed)");
+    fact("CPU", D.arb === "none" ? "none (\"No CPU in the backplane\")"
+      : D.halt ? "HALT held by the QBone" : "stopped, waiting in ODT (HALT pulsed)");
     if (D.arb) fact("Bus", D.arb === "client" ? "requested from the CPU for each test cycle (DMR / DMG)"
-      : "taken without arbitration (no CPU answers DMR)");
-    if (D.aw) fact("Address width", D.aw + " bit, I/O page at " + D.iopage);
+      : "the QBone is the only bus master (no arbitration)");
+    if (D.aw) fact("Address width", D.aw + " bit, I/O page at " + fmtA(D.iopage));
     if (D.speed) fact("DMA speed", D.speed.single_us + " µs per single word, " + D.speed.block_us + " µs per word in blocks");
   }
 
@@ -1404,19 +1490,46 @@ function renderDiag() {
     rt.append(el("tr", {}, el("th", { text: "Memory from" }), el("th", { text: "to" }), el("th", { text: "Size" })));
     for (const g of D.ranges) {
       rt.append(el("tr", { class: "pick", title: "Test this range", onclick: () => {
-        $("#dg-mstart").value = g.start; $("#dg-mend").value = g.end; } },
-        el("td", { text: g.start.padStart(oct6len, "0") }), el("td", { text: g.end.padStart(oct6len, "0") }), el("td", { text: g.kb + " KB" })));
+        $("#dg-mstart").value = fmtA(g.start).replace(/ /g, ""); $("#dg-mend").value = fmtA(g.end).replace(/ /g, ""); } },
+        el("td", { text: fmtA(g.start) }), el("td", { text: fmtA(g.end) }), el("td", { text: g.kb + " KB" })));
     }
   }
   $("#dg-ranges-hint").hidden = !D.ranges.length;
+  // plain-language summary: where the memory starts, how much is really there
+  const ms = $("#dg-mapsum"), md = D.mapDone;
+  ms.hidden = !md || (md.ranges > 0 && !D.ranges.length);    // no stale summary without its ranges
+  if (md && !ms.hidden) {
+    const kw = (k) => k + " KB (" + (k / 2) + "K words)";
+    if (!md.ranges) { ms.className = "dg-result bad"; ms.textContent = "No memory answers below the I/O page."; }
+    else {
+      const first = D.ranges[0];
+      const mir = (D.mirrors || []).length;
+      ms.className = "dg-result " + (mir ? "bad" : "ok");
+      ms.textContent = (md.ranges === 1 ? "Memory starts at " + fmtA(first.start) + ", " + kw(md.kb)
+        : md.ranges + " ranges, " + kw(md.kb) + " answering in all")
+        + (md.real_kb !== undefined && md.real_kb !== md.kb ? "  ·  but only " + kw(md.real_kb) + " is real memory: the rest are mirrors (see below)"
+          : md.real_kb !== undefined ? "  ·  mirror check: all of it is real memory" : "");
+    }
+  }
+  const mt = $("#dg-mirrors");
+  mt.replaceChildren();
+  if (D.mirrors && D.mirrors.length) {
+    mt.append(el("tr", {}, el("th", { text: "Block" }), el("th", { text: "Is really" })));
+    for (const m of D.mirrors)
+      mt.append(el("tr", {}, el("td", { text: fmtA(m.addr) }),
+        el("td", { text: m.same_as ? "the same memory as " + fmtA(m.same_as)
+          : "not keeping data (wrote " + fmtW(m.wrote) + ", read " + fmtW(m.read) + ")" })));
+  }
   const dt = $("#dg-devs");
   dt.replaceChildren();
   if (D.devs.length) {
     dt.append(el("tr", {}, el("th", { text: "I/O page" }), el("th", { text: "to" }), el("th", { text: "Probably" })));
-    for (const d of D.devs) dt.append(el("tr", {}, el("td", { text: d.start.padStart(oct6len, "0") }),
-      el("td", { text: d.end.padStart(oct6len, "0") }), el("td", { text: d.name })));
+    for (const d of D.devs) dt.append(el("tr", {}, el("td", { text: fmtA(d.start) }),
+      el("td", { text: fmtA(d.end) }), el("td", { text: d.name })));
   }
-  $("#dg-exlog").textContent = D.exlog.join("\n");
+  $("#dg-exlog").textContent = D.exlog.map((x) => x.ev === "exam"
+    ? fmtA(x.addr) + ": " + (x.timeout ? "bus timeout (nothing answers)" : fmtW(x.val))
+    : fmtA(x.addr) + " <- " + fmtW(x.val) + (x.timeout ? "  bus timeout (nothing answers)" : "")).join("\n");
 
   // march
   const mp = $("#dg-mprog");
@@ -1424,10 +1537,24 @@ function renderDiag() {
   mp.classList.toggle("bad", !!(D.result && D.result.result !== "pass") || (D.prog && D.prog.errors > 0));
   let line = "";
   if (D.test === "march" && D.prog) {
-    line = D.pct + "%  ·  element M" + D.prog.elem + "  ·  background " + D.prog.bg + "  ·  " + D.prog.errors + " errors  ·  "
+    line = D.pct + "%  ·  element M" + D.prog.elem + "  ·  background " + fmtW(D.prog.bg) + "  ·  " + D.prog.errors + " errors  ·  "
       + fmtDur(D.prog.eta) + " left";
-  } else if (D.test === "march") line = "starting …";
+  } else if (D.test === "march") {
+    line = D.arb === "none" ? "first pass starting …" : "asking the CPU for the bus, first pass starting …";
+  }
+  if (D.test && D.lastEv) {
+    const quiet = Math.round((Date.now() - D.lastEv) / 1000);
+    if (D.stuck) line = "STUCK: the QBone's bus request never ended. Press END SESSION, then start again.";
+    else if (D.busstuck) line = "THE BUS IS STUCK (a cycle never finished): is it terminated? END SESSION and start again.";
+    else if (D.nogrant) line = "NO CPU GRANTED THE BUS. Press END SESSION, tick \"No CPU in the backplane\", and start again.";
+    else if (quiet >= 10) line += "   ·   NO NEWS FOR " + quiet + " s: it may be stuck (END SESSION, or KILL on the OPERATE page)";
+    else if (quiet >= 3) line += "   ·   last news " + quiet + " s ago";
+  }
   $("#dg-mline").textContent = line;
+  if (!D.test && D.busstuck) line = "THE BUS IS STUCK (a cycle never finished): is it terminated? END SESSION and start again.";
+  else if (!D.test && D.nogrant) line = "NO CPU GRANTED THE BUS. Press END SESSION, tick \"No CPU in the backplane\", and start again.";
+  $("#dg-mline").textContent = line;
+  $("#dg-mline").classList.toggle("dg-warn", !!(D.nogrant || D.stuck || (D.test && D.lastEv && Date.now() - D.lastEv >= 10000)));
   $("#dg-mstate").textContent = D.test === "march" ? "RUNNING" : "";
   const res = $("#dg-mresult");
   res.hidden = !D.result;
@@ -1444,6 +1571,18 @@ function renderDiag() {
     bits.append(el("div", { class: "dg-bit" + (n ? " bad" : ""), title: "bit " + b + ": " + n + " errors" },
       el("b", { text: n ? String(n) : "·" }), el("span", { text: String(b) })));
   }
+  const bl = $("#dg-blocks");
+  bl.replaceChildren();
+  if (D.blocks && D.blocks.length) {
+    const kb = (a, b) => ((parseInt(b, 8) + 2 - parseInt(a, 8)) / 1024) + " KB";
+    const bitlist = (m) => { const v = parseInt(m, 8), r = []; for (let b = 15; b >= 0; b--) if (v & (1 << b)) r.push(b); return r.join(", "); };
+    bl.append(el("tr", {}, el("th", { text: "From" }), el("th", { text: "to" }), el("th", { text: "Size" }),
+      el("th", { text: "Errors" }), el("th", { text: "Bad bits" })));
+    for (const g of D.blocks)
+      bl.append(el("tr", {}, el("td", { text: fmtA(g.start) }), el("td", { text: fmtA(g.end) }),
+        el("td", { text: kb(g.start, g.end) }), el("td", { text: g.n }), el("td", { text: bitlist(g.bits) + "  (" + fmtW(g.bits) + ")" })));
+  } else if (D.blocks) bl.append(el("tr", {}, el("td", { text: "no errors" })));
+  $("#dg-blocks-hint").hidden = !(D.blocks && D.blocks.length);
   $("#dg-errcount").textContent = D.errs.length ? (D.errs.length >= 200 ? "first 200" : D.errs.length) : "";
   const et = $("#dg-errs");
   et.replaceChildren();
@@ -1451,10 +1590,10 @@ function renderDiag() {
     et.append(el("tr", {}, el("th", { text: "Address" }), el("th", { text: "Expected" }), el("th", { text: "Read" }),
       el("th", { text: "Bad bits" }), el("th", { text: "Where" })));
     for (const e of D.errs) {
-      if (e.to) et.append(el("tr", { class: "to" }, el("td", { text: e.addr.padStart(oct6len, "0") }),
+      if (e.to) et.append(el("tr", { class: "to" }, el("td", { text: fmtA(e.addr) }),
         el("td", { colspan: 3, text: "bus timeout: nothing answered" }), el("td", { text: "M" + e.elem })));
-      else et.append(el("tr", {}, el("td", { text: e.addr.padStart(oct6len, "0") }), el("td", { text: e.exp }),
-        el("td", { text: e.got }), el("td", { text: e.diff }), el("td", { text: "M" + e.elem + " " + e.op + " bg " + e.bg })));
+      else et.append(el("tr", {}, el("td", { text: fmtA(e.addr) }), el("td", { text: fmtW(e.exp) }),
+        el("td", { text: fmtW(e.got) }), el("td", { text: fmtW(e.diff) }), el("td", { text: "M" + e.elem + " " + e.op + " bg " + fmtW(e.bg) })));
     }
   }
 }
@@ -1468,7 +1607,7 @@ function renderBoardTest() {
   if (bt && bt.result) {
     const r = bt.result.result;
     res.className = "dg-result " + (r === "pass" ? "ok" : "bad");
-    res.textContent = BT_NAMES[bt.test] + " at " + bt.csr + ": " + ({ pass: "PASS", fail: "FAIL", absent: "NOT FOUND" }[r] || r)
+    res.textContent = BT_NAMES[bt.test] + " at " + fmtA(bt.csr) + ": " + ({ pass: "PASS", fail: "FAIL", absent: "NOT FOUND" }[r] || r)
       + (bt.result.fails ? "  \u00b7  " + bt.result.fails + " failed check(s)" : "");
   }
   const t = $("#dg-steps");
@@ -1483,11 +1622,12 @@ function renderBoardTest() {
 }
 
 $$("[data-bt]").forEach((b) => b.addEventListener("click", () => {
-  const t = b.dataset.bt, a = $("#dg-" + t + "-csr").value.trim();
-  if (!octOk(a)) { toast("Address must be octal", true); return; }
+  const t = b.dataset.bt, av = parseNum($("#dg-" + t + "-csr").value);
+  if (av === null) { toast("Not a " + BASES[numBase].name + " address", true); return; }
+  const a = toOct(av);
+  diagSend(t + " " + a);
   D.test = t; D.bt = { test: t, csr: a, steps: [], result: null };
   renderDiag();
-  diagSend(t + " " + a);
 }));
 
 async function diagStart() {
@@ -1504,6 +1644,7 @@ async function diagStart() {
     }
   }
   D.ranges = []; D.devs = []; D.errs = []; D.bits = null; D.result = null; D.test = null; D.exlog = [];
+  D.mapDone = null; D.mirrors = []; D.blocks = null; D.bt = null; D.nogrant = false; D.stuck = false; D.busstuck = false;
   await POST("start", { target: "diag" });
   S.status = await GET("status");
   renderStatus();
@@ -1515,30 +1656,38 @@ $("#dg-end").addEventListener("click", () => POST("stop", {}).then(() => setTime
 $("#dg-halt1").addEventListener("click", () => diagSend("halt 1"));
 $("#dg-halt0").addEventListener("click", () => diagSend("halt 0"));
 $("#dg-speed").addEventListener("click", () => diagSend("speed"));
-$("#dg-map").addEventListener("click", () => { D.test = "map"; renderDiag(); diagSend("map"); });
-$("#dg-iop").addEventListener("click", () => { D.test = "iop"; renderDiag(); diagSend("iop"); });
+$("#dg-map").addEventListener("click", () => { diagSend("map"); D.test = "map"; renderDiag(); });
+$("#dg-iop").addEventListener("click", () => { diagSend("iop"); D.test = "iop"; renderDiag(); });
 $("#dg-exam").addEventListener("click", () => {
-  const a = $("#dg-addr").value.trim();
-  if (!octOk(a)) { toast("Address must be octal", true); return; }
-  diagSend("e " + a);
+  const av = parseNum($("#dg-addr").value);
+  if (av === null) { toast("Not a " + BASES[numBase].name + " address", true); return; }
+  diagSend("e " + toOct(av));
 });
 $("#dg-dep").addEventListener("click", () => {
-  const a = $("#dg-addr").value.trim(), v = $("#dg-val").value.trim();
-  if (!octOk(a) || !octOk(v)) { toast("Address and value must be octal", true); return; }
-  diagSend("d " + a + " " + v);
+  const av = parseNum($("#dg-addr").value), vv = parseNum($("#dg-val").value);
+  if (av === null || vv === null || vv > 0o177777) { toast("Address and value must be " + BASES[numBase].name + " (value up to 16 bits)", true); return; }
+  diagSend("d " + toOct(av) + " " + toOct(vv));
 });
 $("#dg-mrun").addEventListener("click", async () => {
-  const a = $("#dg-mstart").value.trim(), b = $("#dg-mend").value.trim();
-  if (!octOk(a) || !octOk(b)) { toast("Addresses must be octal", true); return; }
+  const av = parseNum($("#dg-mstart").value), bv = parseNum($("#dg-mend").value);
+  if (av === null || bv === null) { toast("Addresses must be " + BASES[numBase].name, true); return; }
+  const a = toOct(av), b = toOct(bv);
   let mask = 0;
   $$("#dg-bgs input").forEach((c) => { if (c.checked) mask |= +c.value; });
   if (!mask) { toast("Choose at least one background", true); return; }
-  const ok = await confirmBox("OVERWRITE MEMORY?", "March U writes every word from " + a + " to " + b
-    + ". Whatever is stored there (a halted operating system, for one) is lost.", "RUN TEST");
+  const lo = parseInt(a, 8), hi = parseInt(b, 8);
+  const covered = D.ranges.some((g) => parseInt(g.start, 8) <= lo && hi <= parseInt(g.end, 8));
+  const warn = !D.ranges.length ? "\n\nNo memory scan in this session yet: press SCAN MEMORY first to see what answers."
+    : covered ? "" : "\n\nWARNING: the last scan found memory only at "
+      + D.ranges.map((g) => fmtA(g.start) + "-" + fmtA(g.end)).join(", ")
+      + ". Addresses outside that give bus timeouts, and the test stops after 1000 of them.";
+  const ok = await confirmBox(covered || !D.ranges.length ? "OVERWRITE MEMORY?" : "TEST OUTSIDE THE MEMORY FOUND?",
+    "March U writes every word from " + fmtA(a) + " to " + fmtA(b)
+    + ". Whatever is stored there (a halted operating system, for one) is lost." + warn, "RUN TEST");
   if (!ok) return;
-  D.test = "march"; D.result = null; D.errs = []; D.bits = null; D.prog = null; D.pct = 0;
-  renderDiag();
   diagSend("march " + a + " " + b + " " + mask);
+  D.test = "march"; D.result = null; D.errs = []; D.bits = null; D.blocks = null; D.prog = null; D.pct = 0;
+  renderDiag();
 });
 $("#dg-mstop").addEventListener("click", () => diagSend("q"));
 
