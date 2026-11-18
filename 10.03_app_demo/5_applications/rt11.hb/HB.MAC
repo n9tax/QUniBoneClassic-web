@@ -1,0 +1,107 @@
+	.TITLE	HB	LED heartbeat for the KDF11-B
+	.IDENT	/V01.00/
+;
+; HB.SYS - RT-11 V5 pseudo-device that sweeps the KDF11-B's red LEDs.
+; N9TAX RetroLAB, 2026.
+;
+; LOAD HB  hooks the line clock interrupt (vector 100): every 8 ticks one
+;          of the LEDs D3, D4, D5 lights, moving back and forth, and then
+;          RT-11's own clock routine runs as before.  If the sweep stops,
+;          RT-11 has stopped.
+; UNLOAD HB  puts the clock vector back and turns the LEDs off.
+;
+; The LEDs are the KDF11-B's configuration and display register (CDR)
+; at 17777524: writes drive the LEDs, a 0 bit lights one (bit 3 = D1,
+; bit 2 = D3, bit 1 = D4, bit 0 = D5); reads return the board's switches.
+; On a CPU without the register LOAD HB does nothing.
+;
+; Build (FB and SJ monitors):
+;	MACRO HB
+;	LINK/NOBITMAP/EXECUTE:HB.SYS HB
+;	INSTALL HB		(if the boot did not install it)
+;	LOAD HB
+;
+	.MCALL	.DRDEF
+	.DRDEF	HB,240,0,0,0,0
+	.DRPTR	LOAD=HBLOAD,UNLOAD=HBUNLD
+
+CDR	= 177524		; KDF11-B display register
+LKVEC	= 100			; line clock vector
+
+	.DRBEG	HB
+	.DRFIN	HB		; any I/O request is done at once
+HBINT::	RETURN			; no interrupt of its own
+
+; Clock interrupt: step the pattern every 8 ticks, then go on to
+; RT-11's clock routine with the interrupt frame untouched.
+HBTICK:	DEC	TICKS
+	BNE	2$
+	MOV	#8.,TICKS
+	ADD	#2,PTR
+	CMP	PTR,TEND
+	BLO	1$
+	MOV	TBASE,PTR
+1$:	MOV	@PTR,@#CDR
+2$:	JMP	@OLDVEC
+
+TICKS:	.WORD	8.
+PTR:	.WORD	0		; address of the pattern now shown
+TEND:	.WORD	0		; address just past the table
+TBASE:	.WORD	0		; address of the table
+OLDVEC:	.WORD	0		; RT-11's clock routine, 0 = not hooked
+TAB:	.WORD	13,15,16,15	; D3, D4, D5, D4 (a 0 bit lights)
+TABEND:
+	.DREND	HB
+
+; LOAD and UNLOAD routines: not resident.  R5 points at the handler's
+; $ENTRY slot, which holds the address of HBLQE in the loaded handler.
+
+HBLOAD:	MOV	(R5),R5
+	MFPS	-(SP)
+	MTPS	#340
+	MOV	@#4,-(SP)	; probe the CDR with a bus error trap
+	MOV	@#6,-(SP)
+	MOV	PC,R0
+	ADD	#NOCDR-.,R0
+	MOV	R0,@#4
+	MOV	#340,@#6
+	CLR	R2
+	TST	@#CDR
+	MOV	(SP)+,@#6
+	MOV	(SP)+,@#4
+	TST	R2
+	BNE	9$		; no display register: stay idle
+	MOV	R5,R0
+	ADD	#TAB-HBLQE,R0
+	MOV	R0,TBASE-HBLQE(R5)
+	MOV	R0,PTR-HBLQE(R5)
+	ADD	#TABEND-TAB,R0
+	MOV	R0,TEND-HBLQE(R5)
+	MOV	@#LKVEC,OLDVEC-HBLQE(R5)
+	MOV	R5,R0
+	ADD	#HBTICK-HBLQE,R0
+	MOV	R0,@#LKVEC
+	MOV	#17,@#CDR	; all dark until the first step
+9$:	MTPS	(SP)+
+	CLC
+	RETURN
+
+NOCDR:	INC	R2		; bus error: no register there
+	RTI
+
+HBUNLD:	MOV	(R5),R5
+	TST	OLDVEC-HBLQE(R5)
+	BEQ	9$		; never hooked
+	MOV	R5,R0
+	ADD	#HBTICK-HBLQE,R0
+	CMP	R0,@#LKVEC
+	BNE	8$		; someone hooked the clock after us
+	MOV	OLDVEC-HBLQE(R5),@#LKVEC
+	CLR	OLDVEC-HBLQE(R5)
+	MOV	#17,@#CDR	; LEDs off
+9$:	CLC
+	RETURN
+8$:	SEC
+	RETURN
+
+	.END
