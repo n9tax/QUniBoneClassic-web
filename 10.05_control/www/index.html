@@ -35,6 +35,7 @@
     <button class="paddle-nav g0" data-view="operate"><i></i><span>OPERATE</span></button>
     <button class="paddle-nav g0" data-view="configure"><i></i><span>CONFIGURE</span></button>
     <button class="paddle-nav g0" data-view="library"><i></i><span>LIBRARY</span></button>
+    <button class="paddle-nav g0" data-view="files"><i></i><span>FILES</span></button>
     <button class="paddle-nav g0 qbus-only" data-view="diag"><i></i><span>DIAGNOSTICS</span></button>
     <button class="paddle-nav g1" data-view="autostart"><i></i><span>AUTOSTART</span></button>
     <button class="paddle-nav g1" data-view="system"><i></i><span>SYSTEM</span></button>
@@ -140,6 +141,43 @@
   </main>
 
   <!-- ============================== AUTOSTART ============================== -->
+  <!-- ============================== FILES ============================== -->
+  <main class="view" id="view-files" hidden>
+    <section class="unit">
+      <div class="unit-head"><h2>FILES ON A DISK IMAGE</h2><span class="silk-dim" id="fl-sum"></span></div>
+      <p class="hint">Copy files to and from an RT-11 disk image, and edit text files here. Only images that
+        <b>no running configuration is using</b>: stop the PDP-11's configuration first (at RT-11's <code>.</code>
+        prompt, nothing running). Each change first saves a copy of the image (up to 64 MB) in the panel's
+        backups folder. Text files (.MAC, .COM, .TXT, .BAS, .FOR ...) are converted on the way: RT-11 line ends
+        and padding in, plain text out.</p>
+      <div class="fl-pick">
+        <label class="field"><span>Disk image</span><select id="fl-image"></select></label>
+        <button class="key" id="fl-refresh">REFRESH</button>
+      </div>
+      <div class="dg-result bad" id="fl-warn" hidden></div>
+      <div class="fl-tools">
+        <label class="field"><span>Upload file(s)</span><input type="file" id="fl-file" multiple></label>
+        <label class="field"><span>Name on the disk (6.3, one file)</span><input id="fl-name" spellcheck="false" placeholder="from the file name"></label>
+        <button class="key key-start" id="fl-upload">UPLOAD</button>
+        <button class="key" id="fl-new">NEW TEXT FILE</button>
+      </div>
+      <div class="fl-tools">
+        <label class="field"><span>Show names containing</span><input id="fl-filter" spellcheck="false" placeholder="e.g. .MAC or GAME"></label>
+      </div>
+      <div class="fl-wrap"><table class="dg-table fl-table" id="fl-table"></table></div>
+    </section>
+
+    <section class="unit" id="fl-ed" hidden>
+      <div class="unit-head"><h2 id="fl-ed-title">EDIT</h2><span class="silk-dim" id="fl-ed-state"></span></div>
+      <label class="field" id="fl-ed-namefield" hidden><span>Name on the disk (6.3)</span><input id="fl-ed-name" spellcheck="false"></label>
+      <textarea id="fl-text" spellcheck="false" wrap="off"></textarea>
+      <div class="btn-row">
+        <button class="key key-start" id="fl-save">SAVE TO DISK</button>
+        <button class="key" id="fl-close">CLOSE</button>
+      </div>
+    </section>
+  </main>
+
   <main class="view" id="view-autostart" hidden>
     <section class="unit">
       <div class="unit-head"><h2>AUTOSTART AT BOOT</h2></div>

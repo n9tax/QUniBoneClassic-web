@@ -125,6 +125,7 @@ function showView(v) {
   if (v === "system") loadSystem().catch(fail);
   if (v === "operate") { loadDevices(); setTimeout(() => $("#crt-in").focus(), 0); }
   if (v === "diag") renderDiag();
+  if (v === "files") loadFileImages().catch(fail);
 }
 $$("#nav .paddle-nav").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
 
@@ -1187,6 +1188,122 @@ $("#set-save").addEventListener("click", async () => {
 const D = { buf: "", halt: null, aw: null, iopage: null, ranges: [], devs: [], errs: [],
             bits: null, test: null, pct: 0, prog: null, result: null, speed: null, exlog: [] };
 
+// ------------------------------------------------------------------ files on disk images
+
+const F = { images: [], dir: null, edit: null };
+const RT_NAME = /^[A-Z0-9$]{1,6}(\.[A-Z0-9$]{0,3})?$/;
+
+async function loadFileImages() {
+  const r = await GET("files/images");
+  F.images = r.images;
+  const sel = $("#fl-image");
+  const keep = sel.value || store.get("filesImage", "");
+  sel.replaceChildren(...F.images.map((e) => el("option", { value: e.path,
+    text: e.path + (e.used_by.length ? "   (" + e.used_by.join(", ") + ")" : "") + (e.in_use ? "   [RUNNING]" : "") })));
+  if (keep && F.images.some((e) => e.path === keep)) sel.value = keep;
+  await loadFileDir();
+}
+
+async function loadFileDir() {
+  const img = $("#fl-image").value;
+  store.set("filesImage", img);
+  F.dir = img ? await GET("files/dir?image=" + encodeURIComponent(img)) : null;
+  renderFiles();
+}
+
+function renderFiles() {
+  const d = F.dir, warn = $("#fl-warn"), t = $("#fl-table");
+  t.replaceChildren();
+  $("#fl-sum").textContent = d && d.fs ? d.fs + " · " + d.files.length + " files · " + d.used + " blocks used · " + d.free + " free" : "";
+  warn.hidden = !(d && (d.in_use || d.error));
+  if (d && d.in_use) warn.textContent = "A running configuration is using this image: you can look and download, but not change it. Stop the configuration first.";
+  else if (d && d.error) warn.textContent = d.error + " (only RT-11 disks so far)";
+  const locked = !d || !d.fs || d.in_use;
+  ["#fl-upload", "#fl-new", "#fl-save"].forEach((id) => { $(id).disabled = locked; });
+  if (!d || !d.fs) return;
+  const f = $("#fl-filter").value.trim().toUpperCase();
+  t.append(el("tr", {}, el("th", { text: "Name" }), el("th", { text: "Blocks" }), el("th", { text: "Date" }), el("th", { text: "" })));
+  for (const x of d.files) {
+    if (f && !x.name.includes(f)) continue;
+    const url = "/api/files/get?image=" + encodeURIComponent(d.path) + "&name=" + encodeURIComponent(x.name);
+    t.append(el("tr", {},
+      el("td", { text: x.name }), el("td", { text: x.blocks }), el("td", { text: x.date }),
+      el("td", { class: "fl-acts" },
+        el("a", { class: "key mini", href: url, download: x.name, text: "DOWNLOAD" }),
+        x.text ? el("button", { class: "key mini", text: "EDIT", onclick: () => openFileEdit(x.name) }) : null,
+        el("button", { class: "key mini key-kill", text: "DELETE", disabled: locked, onclick: () => deleteFile(x.name) }))));
+  }
+}
+
+async function openFileEdit(name) {
+  const d = F.dir;
+  const r = name ? await GET("files/get?edit=1&image=" + encodeURIComponent(d.path) + "&name=" + encodeURIComponent(name)) : { name: "", text: "" };
+  F.edit = { name: r.name, orig: r.text };
+  $("#fl-ed").hidden = false;
+  $("#fl-ed-title").textContent = name ? "EDIT " + r.name : "NEW TEXT FILE";
+  $("#fl-ed-namefield").hidden = !!name;
+  $("#fl-ed-name").value = "";
+  $("#fl-text").value = r.text.replace(/\r\n/g, "\n");
+  $("#fl-ed-state").textContent = "";
+  $("#fl-ed").scrollIntoView({ behavior: "smooth" });
+  $("#fl-text").focus();
+}
+
+async function saveFileEdit() {
+  const name = (F.edit.name || $("#fl-ed-name").value.trim()).toUpperCase();
+  if (!RT_NAME.test(name)) { toast("Name must be 1-6 letters/digits, a dot and up to 3 more", true); return; }
+  try {
+    const r = await POST("files/save", { image: F.dir.path, name, text: $("#fl-text").value });
+    F.edit = { name, orig: $("#fl-text").value };
+    $("#fl-ed-title").textContent = "EDIT " + name;
+    $("#fl-ed-namefield").hidden = true;
+    $("#fl-ed-state").textContent = "saved: " + r.blocks + " block(s)";
+    toast("Saved " + name);
+    await loadFileDir();
+  } catch (e) { fail(e); }
+}
+
+async function deleteFile(name) {
+  if (!(await confirmBox("DELETE " + name, "Delete " + name + " from " + F.dir.path + "?", "DELETE"))) return;
+  try { await POST("files/delete", { image: F.dir.path, name }); toast("Deleted " + name); await loadFileDir(); }
+  catch (e) { fail(e); }
+}
+
+async function uploadFiles() {
+  const list = Array.from($("#fl-file").files || []);
+  if (!list.length) { toast("Choose a file first", true); return; }
+  const forced = $("#fl-name").value.trim().toUpperCase();
+  if (forced && list.length > 1) { toast("A name on the disk works for one file at a time", true); return; }
+  const names = list.map((f) => forced || f.name.toUpperCase());
+  const bad = names.filter((n) => !RT_NAME.test(n));
+  if (bad.length) { toast("Not an RT-11 name: " + bad.join(", ") + " (type one in the name box)", true); return; }
+  const have = new Set(F.dir.files.map((x) => x.name));
+  const dup = names.filter((n) => have.has(n));
+  if (dup.length && !(await confirmBox("REPLACE", "Replace " + dup.join(", ") + " on the disk?", "REPLACE"))) return;
+  for (let i = 0; i < list.length; i++) {
+    try {
+      const r = await fetch("/api/files/put?image=" + encodeURIComponent(F.dir.path) + "&name=" + encodeURIComponent(names[i]),
+        { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: await list[i].arrayBuffer() });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+      toast("Uploaded " + names[i] + ": " + j.blocks + " block(s)");
+    } catch (e) { fail(e); break; }
+  }
+  $("#fl-file").value = ""; $("#fl-name").value = "";
+  await loadFileDir();
+}
+
+$("#fl-image").addEventListener("change", () => { $("#fl-ed").hidden = true; loadFileDir().catch(fail); });
+$("#fl-refresh").addEventListener("click", () => loadFileImages().catch(fail));
+$("#fl-filter").addEventListener("input", renderFiles);
+$("#fl-upload").addEventListener("click", uploadFiles);
+$("#fl-new").addEventListener("click", () => openFileEdit("").catch(fail));
+$("#fl-save").addEventListener("click", saveFileEdit);
+$("#fl-close").addEventListener("click", async () => {
+  if (F.edit && $("#fl-text").value !== F.edit.orig && !(await confirmBox("CLOSE", "Close without saving your changes?", "CLOSE"))) return;
+  $("#fl-ed").hidden = true; F.edit = null;
+});
+
 function diagActive() { return S.status && S.status.runner.state === "running" && S.status.runner.target === "diag"; }
 
 function diagFeed(text) {
@@ -1439,7 +1556,7 @@ async function pollStatusOnce() {
   renderOperate();
   // deep links: #operate, #library, #configure/<config id>, ...
   const [v, arg] = ((location.hash || "").slice(1) || store.get("view", "operate")).split("/");
-  showView(["operate", "configure", "library", "diag", "autostart", "system"].includes(v) ? v : "operate");
+  showView(["operate", "configure", "library", "files", "diag", "autostart", "system"].includes(v) ? v : "operate");
   const cur = (v === "configure" && arg) ? decodeURIComponent(arg) : store.get("curConfig", "");
   if (cur && S.configs.some((c) => c.id === cur) && S.catalog) openConfig(cur);
   setTimeout(pollStatus, 2000);

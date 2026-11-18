@@ -678,3 +678,12 @@ button.rocker:disabled { cursor: not-allowed; opacity: .5; }
 .dg-badge.ok { background: rgba(155,227,109,.15); color: var(--ok); }
 .dg-badge.fail { background: rgba(255,91,58,.18); color: var(--err); }
 .dg-badge.info { background: rgba(255,255,255,.07); color: var(--silk-dim); }
+#view-files { grid-template-columns: 1fr; }
+.fl-pick, .fl-tools { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.fl-pick .field { flex: 1 1 420px; }
+.fl-tools .field { flex: 0 1 300px; }
+.fl-pick .key, .fl-tools .key { margin-bottom: 12px; }
+.fl-wrap { max-height: 60vh; overflow: auto; }
+.fl-table td.fl-acts { white-space: nowrap; text-align: right; }
+.key.mini { padding: 3px 9px; font-size: 11px; min-height: 0; margin-left: 4px; text-decoration: none; display: inline-block; }
+#fl-text { width: 100%; min-height: 55vh; white-space: pre; tab-size: 8; }

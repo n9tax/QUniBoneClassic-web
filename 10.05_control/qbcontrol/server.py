@@ -20,7 +20,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-from . import VERSION, core, autostart, devstate, updater
+from . import VERSION, core, autostart, devstate, updater, files, rt11fs
 from .runner import Runner
 
 _log_lock = threading.Lock()
@@ -134,6 +134,44 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except ValueError:
             raise ApiError(400, "Body is not valid JSON")
+
+    def _raw_body(self, limit):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            raise ApiError(413, "File too large (limit %d bytes)" % limit)
+        return self.rfile.read(n) if n else b""
+
+    def _files(self, method, sub, q1):
+        status = RUNNER.status()
+        try:
+            if sub == "images" and method == "GET":
+                used = files.in_use(status)
+                imgs = files.images()
+                for e in imgs:
+                    e["in_use"] = os.path.realpath(e["path"]) in used
+                return self._json({"images": imgs})
+            if sub == "dir" and method == "GET":
+                return self._json(files.directory(q1("image"), status))
+            if sub == "get" and method == "GET":
+                name = (q1("name") or "").upper()
+                data = files.read(q1("image"), name)
+                if q1("edit"):
+                    return self._json({"name": name, "text": data.decode("latin-1")})
+                return self._send(200, data, "application/octet-stream",
+                                  {"Content-Disposition": 'attachment; filename="%s"' % name})
+            if sub == "put" and method == "POST":
+                data = self._raw_body(files.UPLOAD_MAX)
+                return self._json(files.write(q1("image"), q1("name") or "", data, status))
+            if sub == "save" and method == "POST":
+                b = self._body()
+                text = (b.get("text") or "").encode("latin-1", "replace")
+                return self._json(files.write(b.get("image"), b.get("name") or "", text, status))
+            if sub == "delete" and method == "POST":
+                b = self._body()
+                return self._json(files.delete(b.get("image"), b.get("name") or "", status))
+        except (files.FilesError, rt11fs.Rt11Error) as e:
+            raise ApiError(400, str(e))
+        raise ApiError(404, "Unknown files request")
 
     def _authorized(self):
         settings = core.load_settings()
@@ -331,6 +369,10 @@ class Handler(BaseHTTPRequestHandler):
         if head == "images" and method == "GET":
             return self._json({"images": core.scan_images(core.load_settings()),
                                "image_dir": core.IMAGE_DIR})
+
+        # -- files on disk images (only images no running emulation uses)
+        if head == "files":
+            return self._files(method, parts[1] if len(parts) > 1 else "", q1)
 
         # -- settings
         if head == "settings":
