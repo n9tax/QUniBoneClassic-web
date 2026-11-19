@@ -1446,7 +1446,72 @@ $$(".dg-base [data-base]").forEach((k) => k.addEventListener("click", () => setB
 // boxes start in octal in the HTML: convert to the remembered base
 { const want = numBase; numBase = "oct"; setTimeout(() => setBase(want), 0); }
 
+// --- copying results.  The page redraws its tables every second or two, which
+// used to wipe any text the user had highlighted: while there is a selection
+// inside the page, drawing waits until it is gone.  Pressing a key clears it.
+function diagSelecting() {
+  const a = document.activeElement;
+  if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) return false;
+  const s = window.getSelection();
+  if (!s || s.isCollapsed || !s.rangeCount) return false;
+  const v = $("#view-diag");
+  return !!v && v.contains(s.getRangeAt(0).commonAncestorContainer);
+}
+document.addEventListener("selectionchange", () => {
+  if (D.drawLater && !diagSelecting()) { D.drawLater = false; renderDiag(); }
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#view-diag button") && diagSelecting()) window.getSelection().removeAllRanges();
+}, true);
+
+// a table as lined-up text columns
+function tableText(t) {
+  const rows = $$("tr", t).map((tr) => Array.from(tr.children).map((c) => c.textContent.trim()));
+  const w = [];
+  rows.forEach((r) => r.forEach((c, i) => { if (i < r.length - 1) w[i] = Math.max(w[i] || 0, c.length); }));
+  return rows.map((r) => r.map((c, i) => (i < r.length - 1 ? c.padEnd(w[i]) : c)).join("  ").trimEnd()).join("\n");
+}
+const shown = (id) => { const e = $(id); return e && !e.hidden ? e.textContent.trim() : ""; };
+const COPY = {
+  scan: () => ["QBone bus scan", shown("#dg-mapsum"), tableText($("#dg-ranges")), tableText($("#dg-mirrors")), tableText($("#dg-devs"))],
+  exam: () => ["QBone examine / deposit", $("#dg-exlog").textContent],
+  march: () => ["QBone March U memory test", $("#dg-mline").textContent, shown("#dg-mresult"),
+    D.bits ? "Errors per data bit (15..0): " + D.bits.slice().reverse().join(" ") : "",
+    tableText($("#dg-blocks")), tableText($("#dg-errs"))],
+  bt: () => ["QBone board test", shown("#dg-btresult"), tableText($("#dg-steps"))],
+};
+// COPY keys open a box with the text already highlighted and try to copy it
+// straight away (the panel is plain http, where browsers have no clipboard
+// API, so this uses the older copy command).  If the browser refuses,
+// Ctrl+C in the box always works.
+function copyBox(title, text) {
+  const d = $("#dlg-copy"), ta = $("#copy-text");
+  $("#copy-title").textContent = title;
+  ta.value = text;
+  ta.rows = Math.min(24, Math.max(4, text.split("\n").length + 1));
+  if (!d.open) d.showModal();
+  const tryCopy = () => {
+    ta.focus(); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    ta.focus(); ta.select();
+    const st = $("#copy-state");
+    st.className = "copy-state " + (ok ? "ok" : "warn");
+    st.textContent = ok ? "Copied to the clipboard (" + text.trimEnd().split("\n").length + " lines): paste it anywhere."
+      : "The browser would not copy by itself: the text below is highlighted, press Ctrl+C (or right-click, Copy).";
+  };
+  tryCopy();
+  $("#copy-again").onclick = tryCopy;
+  $("#copy-all").onclick = () => { ta.focus(); ta.select(); };
+}
+$$("[data-copy]").forEach((k) => k.addEventListener("click", () => {
+  const parts = COPY[k.dataset.copy]().map((x) => (x || "").trim());
+  if (parts.slice(1).every((x) => !x)) { toast("Nothing to copy yet", true); return; }
+  copyBox(k.textContent, parts.filter((x) => x).join("\n\n") + "\n");
+}));
+
 function renderDiag() {
+  if (diagSelecting()) { D.drawLater = true; return; }
   try { renderDiagInner(); }
   catch (e) {
     console.error(e);

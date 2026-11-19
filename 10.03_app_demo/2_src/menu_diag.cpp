@@ -632,12 +632,22 @@ static void diag_dhv(uint32_t csr)
     }
     step(T, "board answers", true, "CSR %o = %06o", csr, w);
 
-    // master reset + self-test (up to 2.5 s; registers must not be written meanwhile)
+    // master reset + self-test (up to 2.5 s).  No other register may be
+    // touched meanwhile: writes during the self-test spoil it (that is how a
+    // program tells it to skip the test), and the FIFO is not ready yet.
     wr(csr, 0000040);
     unsigned us;
     bool ok = poll_reg(csr, 0000040, 0, 4000, &w, &us);
-    step(T, "master reset / self-test", ok, ok ? "finished in %.2f s" : "MASTER.RESET still set after %.1f s",
-         us / 1e6);
+    if (ok && us < 20000) {
+        // MASTER.RESET should stay set during the self-test: if it reads 0 at
+        // once, wait the full self-test time before going on
+        note(T, "MASTER.RESET", "read back 0 after %.3f s (CSR %06o); it should stay set while the self-test runs."
+             " Waiting 3 s for the self-test anyway", us / 1e6, w);
+        usleep(3000000);
+        rd(csr, &w);
+    } else
+        step(T, "master reset / self-test", ok, ok ? "finished in %.2f s" : "MASTER.RESET still set after %.1f s",
+             us / 1e6);
     if (!ok) {
         bt_done(T, "fail");
         return;
@@ -655,14 +665,18 @@ static void diag_dhv(uint32_t csr)
         nwords++;
         uint8_t code = w & 0377;
         unsigned seq = (w >> 8) & 017;
-        if ((w & 0170000) != 0170000) {
-            step(T, "self-test word", false, "#%u = %06o is not a diagnostic word", i, w);
+        // DEC's check (EK-DHV11-TM-002 3.4.6): bits 14:12 all set and bit 0 set
+        if ((w & 0170001) != 0170001) {
+            step(T, "self-test word", false, "#%u = %06o (seq %u) is not a self-test code%s", i, w, seq,
+                 (w & 0170001) == 0170000 ? " (bit 0 clear: a modem-status word)" : "");
             nbad++;
-        } else if (!(code & 0200) && (code & 1)) {
+        } else if (!(code & 0200)) {
             note(T, "firmware ROM", "processor %u, version %u (word %06o, seq %u)", (code >> 1) & 1, (code >> 2) & 037,
                  w, seq);
-        } else if (code == 0201) {
-            // null code: pass
+        } else if (code == 0201 || code == 0305) {
+            // null code: pass (DEC's example also accepts 305)
+        } else if (code == 0203) {
+            note(T, "self-test word", "%06o (seq %u): self-test skipped", w, seq);
         } else {
             step(T, "self-test word", false, "%06o (seq %u): code %03o = %s", w, seq, code, dhv_code_name(code));
             nbad++;
@@ -680,6 +694,8 @@ static void diag_dhv(uint32_t csr)
         bool line_ok = true;
         char why[120] = "";
         wr(csr, n);                       // IND.ADDR = n, IEs off
+        if (rd(csr, &w) && (w & 017) != n)
+            note(T, "line select", "wrote line %u to CSR<3:0>, read back %u (CSR %06o)", n, w & 017, w);
         wr(lnctrl, 0000204);              // MAINT=10 local loopback, RX.ENA
         for (int k = 0; k < 2 && line_ok; k++) {
             uint8_t c = chars[k];
@@ -737,7 +753,7 @@ static void diag_dlv(uint32_t csr)
     // empty the receiver
     rd(rbuf, &x);
     rd(xcsr, &w);
-    step(T, "transmitter ready", (w & 0200) != 0, "XCSR = %06o%s", w, (w & 0200) ? "" : " (XMIT RDY should be set)");
+    step(T, "transmitter ready", (w & 0200) != 0, "XCSR = %06o%s", w, (w & 0200) ? "" : " (XMIT RDY should be set: is the UART getting its baud clock?)");
     step(T, "XCSR unused bits", (w & 0177476) == 0, "%06o", w & 0177476);
 
     // transmit timing: time from loading XBUF until RDY comes back = one character time
@@ -774,10 +790,10 @@ static void diag_dlv(uint32_t csr)
                 best = std[i];
         step(T, "transmitter", true, "a character takes %.2f ms: about %u baud (nearest standard %u)", per / 1000, baud, best);
     } else
-        step(T, "transmitter", false, "XMIT RDY did not come back within 300 ms after loading XBUF");
+        step(T, "transmitter", false, "XMIT RDY did not come back within 300 ms after loading XBUF: the UART is not shifting characters out. Check its baud clock (baud-rate generator chip and crystal) and its supply voltages");
     if (!rx_seen)
         note(T, "receiver", "nothing received: fit a loopback plug (pin 2 to pin 3) to test it. If it still"
-             " receives nothing, check that BK1 and BL1 are linked in this backplane slot: the receive clock goes through them");
+             " receives nothing on a DEC M7940, check that BK1 and BL1 are linked in this backplane slot (its receive clock goes through them)");
     else
         step(T, "receiver (loopback plug)", rx_ok, rx_ok ? "every character came back" : "%s", rxmsg);
     bt_done(T, bt_fails ? "fail" : "pass");

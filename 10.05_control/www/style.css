@@ -685,6 +685,7 @@ button.rocker:disabled { cursor: not-allowed; opacity: .5; }
 .fl-pick .key, .fl-tools .key { margin-bottom: 12px; }
 .fl-wrap { max-height: 60vh; overflow: auto; }
 .fl-table td.fl-acts { white-space: nowrap; text-align: right; }
+.dg-copy { margin-left: auto; }
 .key.mini { padding: 3px 9px; font-size: 11px; min-height: 0; margin-left: 4px; text-decoration: none; display: inline-block; }
 #fl-text { width: 100%; min-height: 55vh; white-space: pre; tab-size: 8; }
 .dg-line.dg-warn { color: var(--warn); }
@@ -696,3 +697,9 @@ button.rocker:disabled { cursor: not-allowed; opacity: .5; }
 .dg-base .label { margin: 0 4px 0 0; }
 .dg-base .hint { margin: 0 0 0 6px; font-size: 12px; }
 .dg-base .key[aria-pressed="true"] { background: var(--lamp-amber, #ffb12a); color: #1b1408; }
+.copy-text { width: 100%; box-sizing: border-box; font: 12.5px/1.45 var(--f-mono); background: #0b0a0d; color: var(--lamp-amber, #ffb12a);
+  border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; resize: vertical; white-space: pre; overflow: auto; }
+.copy-text::selection { background: #ffb12a; color: #1b1408; }
+.copy-state { margin: 6px 0 8px; font-size: 13px; }
+.copy-state.ok { color: var(--green, #4cd07a); }
+.copy-state.warn { color: var(--warn, #ff8a3d); }

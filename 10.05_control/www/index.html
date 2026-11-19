@@ -266,7 +266,7 @@
         the QBone then reads and writes the boards by DMA, asking the CPU for the bus each time. A memory
         test <b>overwrites the memory</b> it tests: shut the operating system down first (<code>halt</code>
         in 11nix). In a backplane without a CPU the QBone takes the bus itself.</p>
-      <p class="dg-alpha"><b>ALPHA TEST STAGE.</b> Only the memory scan and the March U test have been checked on real boards. The DHV11, DLV11 and RLV12 tests have not met a real board yet: a FAIL from them may be the test's fault, not the board's.</p>
+      <p class="dg-alpha"><b>ALPHA TEST STAGE.</b> The memory scan, the March U test and the DHV11 test have been checked on real boards. The DLV11 and RLV12 tests have not passed on a real board yet: a FAIL from them may be the test's fault, not the board's.</p>
       <div class="dg-base" role="radiogroup" aria-label="Number base">
         <span class="label">Numbers in</span>
         <button class="key mini" data-base="oct" title="Octal, as DEC writes them">OCT</button>
@@ -291,6 +291,7 @@
       <div class="btn-row">
         <button class="key" id="dg-map">SCAN MEMORY</button>
         <button class="key" id="dg-iop">SCAN I/O PAGE</button>
+        <button class="key dg-copy" data-copy="scan" title="Copy the scan results as text">COPY LIST</button>
       </div>
       <div class="dg-progress" id="dg-scan-prog" hidden><i></i></div>
       <div class="dg-result ok" id="dg-mapsum" hidden></div>
@@ -307,6 +308,7 @@
       <div class="btn-row">
         <button class="key" id="dg-exam">EXAMINE</button>
         <button class="key" id="dg-dep">DEPOSIT</button>
+        <button class="key dg-copy" data-copy="exam" title="Copy the examine / deposit log as text">COPY LOG</button>
       </div>
       <div class="printout"><pre id="dg-exlog"></pre></div>
     </section>
@@ -330,6 +332,7 @@
       <div class="btn-row">
         <button class="key key-start" id="dg-mrun">RUN TEST</button>
         <button class="key key-stop" id="dg-mstop">STOP TEST</button>
+        <button class="key dg-copy" data-copy="march" title="Copy the result, error map and errors as text">COPY RESULTS</button>
       </div>
       <div class="dg-progress" id="dg-mprog"><i></i></div>
       <div class="dg-line" id="dg-mline"></div>
@@ -381,6 +384,7 @@
       </div>
       <div class="dg-result" id="dg-btresult" hidden></div>
       <table class="dg-table dg-steps" id="dg-steps"></table>
+      <div class="btn-row"><button class="key dg-copy" data-copy="bt" title="Copy the board test steps as text">COPY RESULTS</button></div>
     </section>
   </main>
 
@@ -402,6 +406,16 @@
 <dialog id="dlg-print" class="dlg wide">
   <div class="unit-head"><h2 id="print-title">COMMAND FILE</h2><button class="key small-key" data-close>CLOSE</button></div>
   <div class="printout tall"><pre id="print-body"></pre></div>
+</dialog>
+
+<dialog id="dlg-copy" class="dlg wide">
+  <div class="unit-head"><h2 id="copy-title">COPY</h2><button class="key small-key" data-close>CLOSE</button></div>
+  <p class="copy-state" id="copy-state"></p>
+  <textarea id="copy-text" class="copy-text" readonly spellcheck="false" wrap="off"></textarea>
+  <div class="btn-row">
+    <button class="key key-start" id="copy-again">COPY AGAIN</button>
+    <button class="key" id="copy-all">SELECT ALL</button>
+  </div>
 </dialog>
 
 <dialog id="dlg-confirm" class="dlg narrow">
