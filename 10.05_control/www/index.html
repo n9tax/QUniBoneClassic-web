@@ -311,6 +311,22 @@
         <button class="key dg-copy" data-copy="exam" title="Copy the examine / deposit log as text">COPY LOG</button>
       </div>
       <div class="printout"><pre id="dg-exlog"></pre></div>
+
+      <div class="unit-head sub"><h2>SCOPE LOOP</h2><span class="silk-dim" id="dg-lstate"></span></div>
+      <p class="hint">Accesses two addresses over and over, so a scope gets a steady signal to trigger on. Pick two
+        addresses that differ in one address bit: that line then changes on every cycle. Each pass writes opposite
+        values to both and reads them back. If the two are really the same memory, the reads come back wrong.</p>
+      <div class="row2">
+        <label class="field"><span>Address A (<b class="nbname">octal</b>)</span><input id="dg-la" spellcheck="false" placeholder="300000"></label>
+        <label class="field"><span>Address B (<b class="nbname">octal</b>)</span><input id="dg-lb" spellcheck="false" placeholder="320000"></label>
+      </div>
+      <label class="dg-check"><input type="checkbox" id="dg-lro"> <span><b>Reads only</b>: nothing is written,
+        so nothing is checked either.</span></label>
+      <div class="btn-row">
+        <button class="key key-start" id="dg-lrun">START LOOP</button>
+        <button class="key key-stop" id="dg-lstop">STOP LOOP</button>
+      </div>
+      <div class="dg-line" id="dg-lline"></div>
     </section>
 
     <section class="unit">

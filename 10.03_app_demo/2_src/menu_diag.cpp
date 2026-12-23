@@ -36,6 +36,8 @@ Commands:
   march <start> <end> [patterns]   March U test, word wide
                           patterns: bit mask of data backgrounds
                           1=000000 2=052525 4=031463 8=007417 16=000377 (default 31 = all)
+  loop <a> <b> [r]        scope loop: write a and b with opposite values, read both
+                          back, count wrong reads; r = reads only.  Until q.
   speed                   DMA cycle time (single word and block)
   q                       quit
 */
@@ -47,6 +49,7 @@ Commands:
 #include <sys/select.h>
 #include <time.h>
 #include <stdarg.h>
+#include <math.h>
 #include "mcout.h"
 #include "logger.hpp"
 #include "application.hpp"
@@ -756,41 +759,80 @@ static void diag_dlv(uint32_t csr)
     step(T, "transmitter ready", (w & 0200) != 0, "XCSR = %06o%s", w, (w & 0200) ? "" : " (XMIT RDY should be set: is the UART getting its baud clock?)");
     step(T, "XCSR unused bits", (w & 0177476) == 0, "%06o", w & 0177476);
 
-    // transmit timing: time from loading XBUF until RDY comes back = one character time
-    unsigned us_total = 0, nchars = 4;
+    // Transmit timing. The UART is double buffered: a character loaded into an idle UART moves to the
+    // shift register at once and XMIT RDY comes straight back, so one character proves nothing. Send a
+    // burst back to back: from the 2nd character on, RDY only returns when the previous one has been
+    // shifted out, so the time between RDY edges is one character time.
+    usleep(300000);                       // let anything still shifting finish (one char at 50 baud = 220 ms)
+    const unsigned nburst = 10;
+    uint64_t t_first = 0, t_last = 0;
     bool tx_ok = true;
-    bool rx_seen = false, rx_ok = true;
-    char rxmsg[160] = "";
-    for (unsigned i = 0; i < nchars; i++) {
-        uint16_t c = 0125 + i;
-        wr(xbuf, c);
-        unsigned us;
-        if (!poll_reg(xcsr, 0200, 0200, 300, &w, &us)) {
+    for (unsigned i = 0; i < nburst && tx_ok; i++) {
+        wr(xbuf, 0125 + i);
+        if (!poll_reg(xcsr, 0200, 0200, 300, &w, NULL))
             tx_ok = false;
-            break;
-        }
-        us_total += us;
-        // a loopback plug (pin 2 to 3) brings it back
-        if (poll_reg(rcsr, 0200, 0200, 30, &w, NULL)) {
-            rx_seen = true;
-            rd(rbuf, &x);
-            if ((x & 0377) != c) {
-                rx_ok = false;
-                snprintf(rxmsg, sizeof(rxmsg), "sent %03o, received %03o", c, x & 0377);
+        else if (i == 1)
+            t_first = now_us();
+        else if (i == nburst - 1)
+            t_last = now_us();
+    }
+    double char_ms = 0;
+    if (tx_ok) {
+        double per = (t_last - t_first) / (double) (nburst - 2);
+        char_ms = per / 1000;
+        // 10 bits = start + 8 data + 1 stop; 11 = 2 stop bits (or 7 data + parity + 2 stop)
+        static const unsigned std[] = { 50, 75, 110, 134, 150, 300, 600, 1200, 1800, 2000, 2400, 3600, 4800, 7200,
+                                        9600, 19200, 38400, 0 };
+        unsigned best[2] = { 0, 0 };          // nearest standard rate at 10 and at 11 bits per character
+        double err[2] = { 1e9, 1e9 };
+        for (unsigned k = 0; k < 2; k++) {
+            double baud = (10 + k) * 1e6 / per;
+            for (int i = 0; std[i]; i++) {
+                double e = fabs(baud - std[i]) / std[i];
+                if (e < err[k]) {
+                    err[k] = e;
+                    best[k] = std[i];
+                }
             }
         }
-    }
-    if (tx_ok) {
-        double per = us_total / (double) nchars;
-        unsigned baud = (unsigned) (10e6 / per + 0.5);
-        static const unsigned std[] = { 50, 75, 110, 134, 150, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 0 };
-        unsigned best = std[0];
-        for (int i = 0; std[i]; i++)
-            if (abs((int) std[i] - (int) baud) < abs((int) best - (int) baud))
-                best = std[i];
-        step(T, "transmitter", true, "a character takes %.2f ms: about %u baud (nearest standard %u)", per / 1000, baud, best);
+        bool eleven = err[1] < err[0];
+        bool close = err[eleven] < 0.06;
+        char fit[100] = "";
+        if (eleven)
+            snprintf(fit, sizeof(fit), "; 11 bits per character (2 stop bits?) fits better: %u baud", best[1]);
+        step(T, "transmitter", close, "a character takes %.2f ms (timed over %u back-to-back characters): %u baud at"
+             " 10 bits per character, nearest standard %u%s%s", char_ms, nburst, (unsigned) (10e6 / per + 0.5),
+             best[0], fit, close ? "" : "; more than 6 percent off any standard rate: check the baud-rate generator"
+             " crystal (5.0688 MHz)");
     } else
         step(T, "transmitter", false, "XMIT RDY did not come back within 300 ms after loading XBUF: the UART is not shifting characters out. Check its baud clock (baud-rate generator chip and crystal) and its supply voltages");
+
+    // receiver: a loopback plug (pin 2 to 3) brings each character back. The burst above overran it: empty it.
+    unsigned rx_ms = tx_ok ? (unsigned) (3 * char_ms) + 30 : 30;
+    usleep(rx_ms * 1000);
+    for (int i = 0; i < 4 && rd(rcsr, &w) && (w & 0200); i++)
+        rd(rbuf, &x);
+    bool rx_seen = false, rx_ok = true;
+    char rxmsg[160] = "";
+    for (unsigned i = 0; i < 4 && tx_ok; i++) {
+        uint16_t c = i & 1 ? 0252 : 0125;
+        wr(xbuf, c);
+        if (!poll_reg(xcsr, 0200, 0200, 300, &w, NULL))
+            break;
+        if (poll_reg(rcsr, 0200, 0200, rx_ms, &w, NULL)) {
+            rx_seen = true;
+            rd(rbuf, &x);
+            if ((x & 0377) != c || (x & 0170000)) {
+                rx_ok = false;
+                snprintf(rxmsg, sizeof(rxmsg), "sent %03o, RBUF %06o%s%s%s", c, x,
+                         (x & 040000) ? " overrun" : "", (x & 020000) ? " framing error" : "",
+                         (x & 010000) ? " parity error" : "");
+            }
+        } else if (rx_seen) {
+            rx_ok = false;
+            snprintf(rxmsg, sizeof(rxmsg), "character %03o never came back (earlier ones did)", c);
+        }
+    }
     if (!rx_seen)
         note(T, "receiver", "nothing received: fit a loopback plug (pin 2 to pin 3) to test it. If it still"
              " receives nothing on a DEC M7940, check that BK1 and BL1 are linked in this backplane slot (its receive clock goes through them)");
@@ -880,6 +922,73 @@ static void diag_rlv(uint32_t csr)
 }
 
 // ---------------------------------------------------------------------------
+// loop: keep accessing two addresses, for a scope.  Pick two addresses that
+// differ in one address bit, and that bit's line toggles on every cycle.
+// "rw" (default): write a and b with opposite values (swapped each pass), read
+// both back and count the reads that come back wrong.  If a and b are really the
+// same memory, every read of a returns b's value.  "r": reads only, nothing is
+// written.  Runs until "q".
+static void diag_loop(uint32_t a, uint32_t b, bool write)
+{
+    uint64_t n = 0, erra = 0, errb = 0, timeouts = 0;
+    uint16_t lasta = 0, lastb = 0, expa = 0, expb = 0;
+    uint64_t t0 = now_us(), tlast = t0, ttext = t0, nlast = 0;
+    uint16_t w;
+
+    diag_nogrant = false;
+    printf("@DG {\"ev\":\"start\",\"test\":\"loop\",\"a\":\"%o\",\"b\":\"%o\",\"mode\":\"%s\"}\n", a, b,
+           write ? "rw" : "r");
+    printf("Looping on %08o and %08o (%s). q stops.\n", a, b,
+           write ? "write both, read both back" : "reads only");
+    fflush(stdout);
+    for (;;) {
+        if (write) {
+            uint16_t v = (n & 1) ? 0177777 : 0;
+            if (!wr(a, v)) timeouts++;
+            if (!wr(b, (uint16_t) ~v)) timeouts++;
+            if (!rd(a, &w)) timeouts++;
+            else if (w != v) { erra++; lasta = w; expa = v; }
+            if (!rd(b, &w)) timeouts++;
+            else if (w != (uint16_t) ~v) { errb++; lastb = w; expb = (uint16_t) ~v; }
+        } else {
+            if (!rd(a, &w)) timeouts++;
+            if (!rd(b, &w)) timeouts++;
+        }
+        n++;
+        if (diag_nogrant || diag_broken)
+            break;
+        if ((n & 63) == 0) {
+            uint64_t t = now_us();
+            if (t - tlast >= 500000) {
+                unsigned rate = (unsigned) ((n - nlast) * 1000000 / (t - tlast));
+                tlast = t;
+                nlast = n;
+                printf("@DG {\"ev\":\"loop\",\"n\":%llu,\"rate\":%u,\"erra\":%llu,\"errb\":%llu,\"to\":%llu,"
+                       "\"expa\":\"%06o\",\"lasta\":\"%06o\",\"expb\":\"%06o\",\"lastb\":\"%06o\"}\n",
+                       (unsigned long long) n, rate, (unsigned long long) erra, (unsigned long long) errb,
+                       (unsigned long long) timeouts, expa, lasta, expb, lastb);
+                if (t - ttext >= 5000000) {
+                    ttext = t;
+                    printf("%llu passes, %u per second; wrong reads: %llu at %08o, %llu at %08o; %llu bus timeouts\n",
+                           (unsigned long long) n, rate, (unsigned long long) erra, a, (unsigned long long) errb, b,
+                           (unsigned long long) timeouts);
+                }
+                fflush(stdout);
+                if (diag_stop_requested())
+                    break;
+            }
+        }
+    }
+    double secs = (now_us() - t0) / 1e6;
+    printf("Loop ended after %llu passes (%.0f s): wrong reads %llu at %08o, %llu at %08o; %llu bus timeouts\n",
+           (unsigned long long) n, secs, (unsigned long long) erra, a, (unsigned long long) errb, b,
+           (unsigned long long) timeouts);
+    printf("@DG {\"ev\":\"done\",\"test\":\"loop\",\"n\":%llu,\"erra\":%llu,\"errb\":%llu,\"to\":%llu,\"secs\":%.1f}\n",
+           (unsigned long long) n, (unsigned long long) erra, (unsigned long long) errb,
+           (unsigned long long) timeouts, secs);
+}
+
+// ---------------------------------------------------------------------------
 static void diag_speed(void)
 {
     uint16_t w;
@@ -949,6 +1058,7 @@ void application_c::menu_diag(const char *menu_code)
             printf("dhv [csr]                DHV11 test: self-test report, loopback on 8 lines (760440)\n");
             printf("dlv [csr]                DLV11 test: registers, baud rate, loopback plug (776500)\n");
             printf("rlv [csr]                RLV11/RLV12 test: registers, get status per drive (774400)\n");
+            printf("loop <a> <b> [r]         Scope loop: write/read a and b over and over [octal]; r = reads only\n");
             printf("speed                    DMA cycle time\n");
             printf("arb none|client          Bus arbitration: none (CPU HALTed/absent) or request from CPU\n");
             printf("cpubus 0|1               0 = keep a HALTed CPU off the bus with a dummy DMR\n");
@@ -1033,6 +1143,11 @@ void application_c::menu_diag(const char *menu_code)
                 diag_rlv(addr);
         } else if (!strcasecmp(s_opcode, "speed")) {
             diag_speed();
+        } else if (!strcasecmp(s_opcode, "loop") && n_fields >= 3) {
+            uint32_t a, b;
+            qunibus->parse_addr(s_param[0], &a);
+            qunibus->parse_addr(s_param[1], &b);
+            diag_loop(a & ~1u, b & ~1u, !(n_fields >= 4 && !strcasecmp(s_param[2], "r")));
         } else {
             printf("Unknown command \"%s\"!\n", s_choice);
             show_help = true;

@@ -1344,7 +1344,9 @@ function diagEvent(ev) {
       if (ev.test === "map") { D.ranges = []; D.mirrors = []; D.mapDone = null; }
       if (ev.test === "iop") D.devs = [];
       if (ev.test === "march") { D.errs = []; D.bits = null; D.blocks = null; D.result = null; D.march = ev; }
+      if (ev.test === "loop") { D.loop = ev; D.lprog = null; D.lres = null; }
       break;
+    case "loop": D.lprog = ev; break;
     case "progress": D.pct = ev.pct; D.prog = ev; break;
     case "range": D.ranges.push(ev); break;
     case "mirror": (D.mirrors = D.mirrors || []).push(ev); break;
@@ -1357,6 +1359,7 @@ function diagEvent(ev) {
     case "blocks": D.blocks = ev.list; break;
     case "done":
       if (ev.test === "march") D.result = ev;
+      if (ev.test === "loop") D.lres = ev;
       if (ev.test === "map") {
         D.mapDone = ev;
         if (D.ranges.length) { $("#dg-mstart").value = fmtA(D.ranges[0].start).replace(/ /g, ""); $("#dg-mend").value = fmtA(D.ranges[0].end).replace(/ /g, ""); }
@@ -1596,6 +1599,31 @@ function renderDiagInner() {
     ? fmtA(x.addr) + ": " + (x.timeout ? "bus timeout (nothing answers)" : fmtW(x.val))
     : fmtA(x.addr) + " <- " + fmtW(x.val) + (x.timeout ? "  bus timeout (nothing answers)" : "")).join("\n");
 
+  // scope loop
+  {
+    const L = D.loop, P = D.lprog, R = D.lres;
+    const ro = L && L.mode === "r";
+    const pct = (k, n) => n ? " (" + Math.round(k * 100 / n) + "%)" : "";
+    let t = "";
+    if (D.test === "loop" && P) {
+      t = P.n + " passes · " + P.rate + " per second";
+      if (!ro) {
+        t += " · wrong reads: " + P.erra + pct(P.erra, P.n) + " at " + fmtA(L.a) + ", " + P.errb + pct(P.errb, P.n) + " at " + fmtA(L.b);
+        if (P.erra > 0) t += " · last at A: wrote " + fmtW(P.expa) + ", read " + fmtW(P.lasta);
+        if (P.errb > 0) t += " · last at B: wrote " + fmtW(P.expb) + ", read " + fmtW(P.lastb);
+      }
+      if (P.to > 0) t += " · " + P.to + " bus timeouts";
+    } else if (D.test === "loop") {
+      t = "starting …";
+    } else if (R && L) {
+      t = "Stopped after " + R.n + " passes (" + fmtDur(R.secs) + ")" + (ro ? "" : ": wrong reads " + R.erra + pct(R.erra, R.n)
+        + " at " + fmtA(L.a) + ", " + R.errb + pct(R.errb, R.n) + " at " + fmtA(L.b)) + (R.to > 0 ? ", " + R.to + " bus timeouts" : "");
+    }
+    $("#dg-lline").textContent = t;
+    $("#dg-lline").classList.toggle("dg-warn", !ro && !!((P && D.test === "loop" && (P.erra || P.errb || P.to)) || (R && (R.erra || R.errb || R.to))));
+    $("#dg-lstate").textContent = D.test === "loop" ? "RUNNING" : "";
+  }
+
   // march
   const mp = $("#dg-mprog");
   mp.firstChild.style.width = (D.test === "march" ? D.pct : (D.result ? 100 : 0)) + "%";
@@ -1755,6 +1783,21 @@ $("#dg-mrun").addEventListener("click", async () => {
   renderDiag();
 });
 $("#dg-mstop").addEventListener("click", () => diagSend("q"));
+$("#dg-lrun").addEventListener("click", async () => {
+  const av = parseNum($("#dg-la").value), bv = parseNum($("#dg-lb").value);
+  if (av === null || bv === null) { toast("Addresses must be " + BASES[numBase].name, true); return; }
+  if (D.test) { toast("A test is still running: stop it first", true); return; }
+  const a = toOct(av), b = toOct(bv), ro = $("#dg-lro").checked;
+  if (!ro) {
+    const ok = await confirmBox("OVERWRITE TWO WORDS?", "The loop keeps writing the words at " + fmtA(a) + " and " + fmtA(b)
+      + ". Whatever is stored there is lost.", "START LOOP");
+    if (!ok) return;
+  }
+  diagSend("loop " + a + " " + b + (ro ? " r" : ""));
+  D.test = "loop"; D.loop = { a: a, b: b, mode: ro ? "r" : "rw" }; D.lprog = null; D.lres = null;
+  renderDiag();
+});
+$("#dg-lstop").addEventListener("click", () => diagSend("q"));
 
 async function pollStatusOnce() {
   try { S.status = await GET("status"); renderStatus(); renderDiag(); } catch (e) { /* ignore */ }

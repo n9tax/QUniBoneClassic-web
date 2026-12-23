@@ -205,6 +205,22 @@ def diag_menu(code):
                 dg({"ev": "step", "test": op, "name": "board answers", "ok": 0,
                     "msg": "nothing answers at %s" % csr})
                 dg({"ev": "done", "test": op, "result": "absent", "fails": 1})
+        elif op == "loop" and len(f) >= 3:
+            # like the M8044 fault: A and B are the same word, so every read of A is wrong
+            import select
+            ro = len(f) >= 4 and f[3].lower() == "r"
+            dg({"ev": "start", "test": "loop", "a": f[1], "b": f[2], "mode": "r" if ro else "rw"})
+            n = 0
+            t0 = time.time()
+            while True:
+                r, _, _ = select.select([sys.stdin], [], [], 0.5)
+                if r and sys.stdin.readline().strip().lower() in ("q", "s", "stop"):
+                    break
+                n += 4000
+                dg({"ev": "loop", "n": n, "rate": 8000, "erra": 0 if ro else n, "errb": 0, "to": 0,
+                    "expa": "177777", "lasta": "000000", "expb": "000000", "lastb": "000000"})
+            dg({"ev": "done", "test": "loop", "n": n, "erra": 0 if ro else n, "errb": 0, "to": 0,
+                "secs": round(time.time() - t0, 1)})
         elif op == "e" and len(f) >= 2:
             dg({"ev": "exam", "addr": f[1], "val": "000200"})
         elif op == "d" and len(f) == 3:
